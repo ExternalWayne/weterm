@@ -1,4 +1,5 @@
 import { useState, memo } from "react";
+import { History, Plus, Search, Terminal, X, Zap } from "lucide-react";
 import type { ActivityEntry, CustomCommand } from "../types";
 
 interface Props {
@@ -56,19 +57,20 @@ export default memo(function ActivityLog({ entries, width, maxDisplay, onDoubleC
         <span style={{ display: "flex", alignItems: "center", gap: 4, marginLeft: "auto" }}>
           {showCustom && (
             <button className="btn btn-sm" onClick={() => setShowAddCmd(!showAddCmd)} title="Add custom command">
-              {showAddCmd ? "✕ Cancel" : "+ New"}
+              {showAddCmd ? <><X size={12} /> Cancel</> : <><Plus size={12} /> New</>}
             </button>
           )}
           <button className="al-toggle-btn"
             onClick={() => setShowCustom(!showCustom)}
             title={showCustom ? "Show command history" : "Show custom commands"}
-          >{showCustom ? "History" : "Custom"}</button>
+          >{showCustom ? <><History size={12} /> History</> : <><Zap size={12} /> Custom</>}</button>
         </span>
       </div>
       {!collapsed && (
         <div className="al-body">
           {/* Search filter */}
           <div className="fb-search">
+            <Search className="fb-search-icon" size={13} />
             <input
               className="fb-search-input"
               placeholder={showCustom ? "Search custom commands..." : "Search history..."}
@@ -117,7 +119,7 @@ export default memo(function ActivityLog({ entries, width, maxDisplay, onDoubleC
                         className="tp-cancel"
                         onClick={e => { e.stopPropagation(); onDeleteCustomCommand?.(cmd.id); }}
                         title="Delete"
-                      >✕</button>
+                      ><X size={12} /></button>
                     </div>
                   ))}
                 </div>
@@ -137,7 +139,7 @@ export default memo(function ActivityLog({ entries, width, maxDisplay, onDoubleC
                     <div key={entry.id} className="al-entry"
                       onDoubleClick={() => onDoubleClickEntry?.(entry)}
                       title="Double-click to insert into terminal">
-                      <span className="al-icon">❯</span>
+                      <span className="al-icon"><Terminal size={12} /></span>
                       <span className="al-time">{new Date(entry.timestamp).toLocaleTimeString()}</span>
                       <span className="al-detail">{entry.detail}</span>
                     </div>

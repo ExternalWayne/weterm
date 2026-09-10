@@ -2,6 +2,7 @@ export interface SessionConfig {
   id: string; name: string; host: string; port: number;
   username: string; authType: "password" | "key" | "agent";
   password?: string; keyPath?: string;
+  group?: string;
 }
 
 export interface SavedConnection {
@@ -9,6 +10,10 @@ export interface SavedConnection {
   username: string; authType: string;
   keyPath?: string;
   hasKeychainSecret?: boolean;
+  group?: string;
+  favorite?: boolean;
+  lastUsed?: number;
+  order?: number;
 }
 
 export interface FileEntry {
@@ -54,6 +59,10 @@ export interface AppSettings {
   notepadSavePath: string;
   activitySavePath: string;
   showMonitorTab: boolean;
+  monitorRefreshMs: number;
+  monitorCpuAlert: number;
+  monitorMemAlert: number;
+  monitorAlertStreak: number;
   terminalBgColor: string;
   terminalFgColor: string;
 }

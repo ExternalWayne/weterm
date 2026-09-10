@@ -3,6 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import { open } from "@tauri-apps/plugin-dialog";
+import { CircleDot, Columns2, History, LayoutGrid, Rows2, Square, ZoomIn, ZoomOut } from "lucide-react";
 import type { SessionConfig, SavedConnection, FileEntry } from "./types";
 import TopBar from "./components/TopBar";
 import FileBrowser from "./components/FileBrowser";
@@ -13,7 +14,6 @@ import BottomBar from "./components/BottomBar";
 import ResizeHandle from "./components/ResizeHandle";
 import ActivityLog from "./components/ActivityLog";
 import TaskPanel from "./components/TaskPanel";
-// import MonitorPanel from "./components/MonitorPanel"; // temporarily disabled (perf)
 import SettingsModal from "./components/SettingsModal";
 import type { ActivityEntry, ActivityEntryData, AppSettings, CustomCommand } from "./types";
 import ConnectionPickerModal from "./components/ConnectionPickerModal";
@@ -23,6 +23,7 @@ import Notepad from "./components/Notepad";
 import ToastHost from "./components/ToastHost";
 import { progressStore, type ProgressData } from "./progressStore";
 import { showToast } from "./toastStore";
+import { Modal, useLast } from "./ui/spring";
 import "./App.css";
 
 const RecapPanel = lazy(() => import("./components/RecapPanel"));
@@ -64,6 +65,7 @@ export default function App() {
     initialValue: string;
     onSubmit: (value: string) => Promise<void>;
   } | null>(null);
+  const lastNamePrompt = useLast(namePrompt);
   const dragClearRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /// WKWebView restricts getData() in drop events — capture payload during dragover
   const dragDataRef = useRef<string | null>(null);
@@ -75,12 +77,14 @@ export default function App() {
   const recordingRef = useRef(recording);
   recordingRef.current = recording;
 
+  // ── Multi-line paste confirmation ──
+  const [pendingPaste, setPendingPaste] = useState<{ text: string; resolve: (ok: boolean) => void } | null>(null);
+
   // ── Custom commands ──
   const [customCommands, setCustomCommands] = useState<CustomCommand[]>([]);
 
   // ── Notepad height ──
   const [notepadHeight, setNotepadHeight] = useState<number | null>(null);
-  // const [monitorHeight, setMonitorHeight] = useState<number | null>(null); // disabled (perf)
 
   // ── Resizable panel state ──
   const [sidebarWidth, setSidebarWidth] = useState(280);
@@ -150,7 +154,9 @@ export default function App() {
     showFileModified: true, showFileSize: true,
     showNotepadTab: true, notepadSavePath: "~/.weterm/notepad",
     activitySavePath: "~/.weterm/activity",
-    showMonitorTab: false, terminalBgColor: "#000000", terminalFgColor: "#f5f5f7", // Monitor temporarily disabled
+    showMonitorTab: false, monitorRefreshMs: 5000,
+    monitorCpuAlert: 0, monitorMemAlert: 0, monitorAlertStreak: 3,
+    terminalBgColor: "#000000", terminalFgColor: "#f5f5f7",
   };
   const [settings, setSettings] = useState<AppSettings>(DEFAULT_SETTINGS);
   const [showSettings, setShowSettings] = useState(false);
@@ -174,8 +180,11 @@ export default function App() {
     [transfers, activeId]
   );
 
-  // Terminal ref for pasting text from activity log
+  // Terminal refs (per-session) for pasting text from activity log / drag-drop
   const terminalRef = useRef<SshTerminalHandle>(null);
+  const terminalRefs = useRef<Record<string, SshTerminalHandle | null>>({});
+  const [terminalLayout, setTerminalLayout] = useState<"single" | "vertical" | "horizontal" | "grid">("single");
+  const [termFontSizes, setTermFontSizes] = useState<Record<string, number>>({});
 
   // Remote clipboard for copy/paste
   const [remoteClipboard, setRemoteClipboard] = useState<{ path: string; name: string } | null>(null);
@@ -189,8 +198,14 @@ export default function App() {
     ? (sessionStates[bottomConn.sessionId]?.remotePath ?? "/")
     : "";
 
+  // Sessions shown as terminal tabs/panes (bottom-panel-only session is hidden)
+  const visibleSessions = useMemo(() =>
+    Array.from(sessions.values()).filter(s => bottomConn.type !== "remote" || s.id !== bottomConn.sessionId),
+  [sessions, bottomConn]);
+
   // ── Connection picker ──
   const [pickerPanel, setPickerPanel] = useState<"top" | "bottom" | null>(null);
+  const lastPickerPanel = useLast(pickerPanel);
 
   // Pending cross-server transfers: dl_tid -> { upload info }
   const crossRef = useRef<Record<string, { targetSessionId: string; tmpPath: string; remoteDest: string; name: string; crossName: string; crossDir: "to-top" | "to-bottom"; isDir?: boolean }>>({});
@@ -204,6 +219,7 @@ export default function App() {
   // ── File conflict dialog ──
   interface ConflictState { fileName: string; copyName: string; onReplace: () => void; onRename: () => void; onCancel: () => void; }
   const [conflict, setConflict] = useState<ConflictState | null>(null);
+  const lastConflict = useLast(conflict);
 
   // Save activity history whenever entries change and we have a host key
   const saveActivityToHost = useCallback((entries: ActivityEntry[], hostKey: string) => {
@@ -569,9 +585,14 @@ export default function App() {
     });
   }, [activeId]);
 
-  const handleCommand = useCallback((command: string) => {
-    addActivityEntry("command", command);
-  }, [addActivityEntry]);
+  const addActivityFor = useCallback((sessionId: string, type: ActivityEntry["type"], detail: string) => {
+    const max = settingsRef.current.maxSavedEntries;
+    const entry: ActivityEntry = { id: crypto.randomUUID(), type, timestamp: Date.now(), detail };
+    setSessionStates(prev => {
+      const cur = prev[sessionId]?.activity ?? [];
+      return { ...prev, [sessionId]: { ...prev[sessionId], activity: [entry, ...cur].slice(0, max) } };
+    });
+  }, []);
 
   const logActivity = useCallback((type: ActivityEntry["type"], detail: string) => {
     addActivityEntry(type, detail);
@@ -611,17 +632,6 @@ export default function App() {
       return Math.max(60, Math.min(maxH, currentH - delta));
     });
   }, []);
-
-  // const handleMonitorResize = useCallback((delta: number) => { // disabled (perf)
-  //   setMonitorHeight(prev => {
-  //     const container = rightPanelRef.current;
-  //     if (!container) return prev;
-  //     const containerH = container.clientHeight;
-  //     const currentH = prev ?? 200;
-  //     const maxH = containerH - 200;
-  //     return Math.max(120, Math.min(maxH, currentH + delta));
-  //   });
-  // }, []);
 
   const handleConnect = useCallback(async (config: SessionConfig, setActive = true) => {
     const homePath = await invoke<string>("ssh_connect", {
@@ -683,15 +693,21 @@ export default function App() {
       invoke("keychain_save", { username: config.username, host: config.host, password: config.password }).catch(() => {});
     }
 
+    const cur = historyRef.current;
+    const existing = cur.find(h => h.host === config.host && h.username === config.username);
     const saved: SavedConnection = {
       name: config.name, host: config.host, port: config.port,
       username: config.username, authType: config.authType,
       keyPath: config.authType === "key" ? config.keyPath : undefined,
       hasKeychainSecret: config.authType === "password",
+      group: config.group?.trim() || existing?.group,
+      favorite: existing?.favorite,
+      order: existing?.order,
+      lastUsed: Date.now(),
     };
-    const cur = historyRef.current;
     const newHistory = [saved, ...cur.filter(h => h.host !== config.host || h.username !== config.username)].slice(0, 20);
     setHistory(newHistory);
+    historyRef.current = newHistory;
     invoke("save_connections", { list: newHistory }).catch(() => {});
 
     return homePath;
@@ -723,6 +739,13 @@ export default function App() {
     invoke("save_connections", { list: newHistory }).catch(() => {});
   }, [history]);
 
+  // Persist drag-reordered session list from the picker
+  const handleReorderHistory = useCallback((ordered: SavedConnection[]) => {
+    setHistory(ordered);
+    historyRef.current = ordered;
+    invoke("save_connections", { list: ordered }).catch(() => {});
+  }, []);
+
   const handleDisconnect = useCallback(async (id: string) => {
     // Save activity history one last time before disconnecting
     const ss = sessionRef.current[id];
@@ -733,6 +756,7 @@ export default function App() {
     setSessions(prev => { const n = new Map(prev); n.delete(id); return n; });
     setSessionStates(prev => { const n = { ...prev }; delete n[id]; return n; });
     setTabNumbers(prev => { const n = { ...prev }; delete n[id]; return n; });
+    setTermFontSizes(prev => { const n = { ...prev }; delete n[id]; return n; });
     if (activeId === id) {
       setActiveId(null);
     }
@@ -740,6 +764,11 @@ export default function App() {
     setBottomConn(prev => prev.type === "remote" && prev.sessionId === id ? { type: "local" } : prev);
     setEditor(null);
   }, [activeId, saveActivityToHost]);
+
+  // Keep terminalRef pointing at the active session's terminal in split mode
+  useEffect(() => {
+    terminalRef.current = terminalRefs.current[activeId ?? ""] ?? null;
+  }, [activeId]);
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
@@ -1096,6 +1125,33 @@ export default function App() {
     } catch (e) { console.error("Save recording failed:", e); }
     setRecording(null);
   }, []);
+
+  const handlePasteConfirm = useCallback((text: string) => {
+    return new Promise<boolean>(resolve => setPendingPaste({ text, resolve }));
+  }, []);
+  const confirmPaste = () => {
+    pendingPaste?.resolve(true);
+    setPendingPaste(null);
+  };
+  const cancelPaste = () => {
+    pendingPaste?.resolve(false);
+    setPendingPaste(null);
+  };
+
+  // ── MultiExec broadcast ──
+  const handleMultiExec = useCallback(async (targets: SessionConfig[], command: string) => {
+    const trimmed = command.trim();
+    if (!trimmed || targets.length === 0) return;
+    let ok = 0;
+    for (const t of targets) {
+      try {
+        await invoke("ssh_terminal_write", { id: t.id, data: trimmed + "\r" });
+        ok++;
+      } catch { /* skip failed targets */ }
+      addActivityEntry("command", `[MultiExec] ${t.username}@${t.host}:${t.port} → ${trimmed}`);
+    }
+    showToast(`Sent to ${ok}/${targets.length} sessions`, ok === targets.length ? "info" : undefined);
+  }, [addActivityEntry]);
 
   const handleContextDelete = useCallback(async (file: FileEntry, type: "remote" | "local") => {
     try {
@@ -1849,6 +1905,78 @@ export default function App() {
     } catch (e) { showToast(String(e)); }
   }, []);
 
+  const renderTerminalPane = (s: SessionConfig) => {
+    const isActive = s.id === activeId;
+    const isRec = recording?.sessionId === s.id;
+    const paneFontSize = termFontSizes[s.id] ?? settings.terminalFontSize;
+    const adjustFont = (delta: number) => {
+      setTermFontSizes(prev => ({ ...prev, [s.id]: Math.max(8, Math.min(32, (prev[s.id] ?? settings.terminalFontSize) + delta)) }));
+    };
+    return (
+      <div key={s.id} className={`term-pane${isActive ? " active" : ""}`}>
+        <div className="term-pane-head" onClick={() => setActiveId(s.id)} title="Click to make active">
+          <span className="dot" />
+          <span className="term-pane-name">{s.name}</span>
+          <span className="term-pane-host">{s.username}@{s.host}:{s.port}</span>
+          <span className="term-pane-zoom" onClick={e => e.stopPropagation()}>
+            <button onClick={() => adjustFont(-1)} title="Decrease terminal font size" aria-label="Zoom out"><ZoomOut size={11} /></button>
+            <span className="term-pane-size">{paneFontSize}</span>
+            <button onClick={() => adjustFont(1)} title="Increase terminal font size" aria-label="Zoom in"><ZoomIn size={11} /></button>
+          </span>
+          {isRec && <span className="term-pane-rec" title="Recording this session" />}
+        </div>
+        <div
+          className={`term-pane-body ${termDragOver ? "drag-over" : ""}`}
+          data-drop-zone="terminal"
+          onDragEnter={e => { e.preventDefault(); setTermDragOver(true); }}
+          onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }}
+          onDragLeave={e => {
+            if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
+              setTermDragOver(false);
+            }
+          }}
+          onDrop={e => {
+            setTermDragOver(false);
+            e.preventDefault();
+            let raw = "";
+            try { raw = e.dataTransfer.getData("text/plain"); } catch { /* WKWebView may block getData */ }
+            raw = raw || (window as any).__weterm_drag?.raw || "";
+            let data: any = null;
+            if (raw?.startsWith("weterm:")) {
+              try { data = JSON.parse(raw.slice(7)); } catch {}
+            } else if (raw?.startsWith("weterm-batch:")) {
+              try { const arr = JSON.parse(raw.slice(14)); data = arr[0]; } catch {}
+            }
+            if (!data && (window as any).__weterm_drag) {
+              const d = (window as any).__weterm_drag;
+              data = Array.isArray(d) ? d[0] : d;
+            }
+            if (data?.path) {
+              terminalRefs.current[s.id]?.pasteText(data.path);
+            }
+          }}
+        >
+          <SshTerminal
+            session={s}
+            ref={el => {
+              terminalRefs.current[s.id] = el;
+              if (isActive) terminalRef.current = el;
+            }}
+            onCommand={(cmd) => addActivityFor(s.id, "command", cmd)}
+            fontSize={paneFontSize}
+            fontFamily={settings.terminalFontFamily}
+            onFontSizeChange={(size) => setTermFontSizes(prev => ({ ...prev, [s.id]: size }))}
+            isRecording={isRec}
+            onRecordingData={handleRecordingData}
+            onPasteConfirm={handlePasteConfirm}
+            terminalBgColor={settings.terminalBgColor}
+            terminalFgColor={settings.terminalFgColor}
+          />
+        </div>
+      </div>
+    );
+  };
+
   return (
     <div className="app">
       <TopBar
@@ -1865,6 +1993,7 @@ export default function App() {
         onReconnectSaved={handlePickerReconnect}
         onCloneTab={handleCloneTab}
         onDeleteConnection={handleDeleteConnection}
+        onMultiExec={handleMultiExec}
       />
       <div className="main-layout">
         <div className="sidebar" ref={sidebarRef} style={{ width: sidebarWidth }}>
@@ -1943,61 +2072,42 @@ export default function App() {
         <ResizeHandle direction="vertical" onResize={handleSidebarResize} />
 
         <div className="main-area">
-          {editor ? (
-            <FileEditor sessionId={editor.sessionId} path={editor.path} fileName={editor.name} onClose={() => setEditor(null)} onSaved={() => setEditor(null)} />
-          ) : activeSession ? (
-            <div style={{ display: "flex", flexDirection: "column", height: "100%" }}>
+          {(activeSession || visibleSessions.length > 0) && (
+            <div className="term-workspace-wrap">
               <div className="recording-bar">
-                {recording && recording.sessionId === activeSession.id ? (
+                <div className="seg term-layout-switcher" role="group" aria-label="Terminal layout">
+                  <button className={`seg-btn${terminalLayout === "single" ? " active" : ""}`} onClick={() => setTerminalLayout("single")} title="Single" aria-label="Single"><Square size={11} /></button>
+                  <button className={`seg-btn${terminalLayout === "vertical" ? " active" : ""}`} onClick={() => setTerminalLayout("vertical")} title="Vertical split" aria-label="Vertical"><Columns2 size={11} /></button>
+                  <button className={`seg-btn${terminalLayout === "horizontal" ? " active" : ""}`} onClick={() => setTerminalLayout("horizontal")} title="Horizontal split" aria-label="Horizontal"><Rows2 size={11} /></button>
+                  <button className={`seg-btn${terminalLayout === "grid" ? " active" : ""}`} onClick={() => setTerminalLayout("grid")} title="Grid" aria-label="Grid"><LayoutGrid size={11} /></button>
+                </div>
+                {recording && recording.sessionId === activeId ? (
                   <>
                     <span className="rec-dot" />
                     <span className="rec-label">REC</span>
                     <span className="rec-time">{Math.floor((Date.now() - recording.startedAt) / 1000)}s</span>
-                    <button className="btn btn-sm btn-danger rec-btn-start" onClick={stopRecording}>⏹ Stop</button>
+                    <button className="btn btn-sm btn-danger rec-btn-start" onClick={stopRecording} title="Stop recording"><Square size={12} /> Stop</button>
                   </>
                 ) : (
                   <>
-                    <button className="btn btn-sm" onClick={startRecording} title="Start recording terminal session">⏺ Record</button>
-                    <button className="btn btn-sm" onClick={() => setShowRecap(true)} title="View recordings">📼 Recap</button>
+                    <button className="btn btn-sm" onClick={startRecording} title="Start recording terminal session"><CircleDot size={13} /> Record</button>
+                    <button className="btn btn-sm" onClick={() => setShowRecap(true)} title="View recordings"><History size={13} /> Recap</button>
                   </>
                 )}
               </div>
-              <div style={{ flex: 1, overflow: "hidden" }}
-                className={`term-drop-zone ${termDragOver ? "drag-over" : ""}`}
-                data-drop-zone="terminal"
-                onDragEnter={e => { e.preventDefault(); setTermDragOver(true); }}
-                onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }}
-                onDragLeave={e => {
-                  // Only clear if leaving the container itself (not children)
-                  if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
-                    setTermDragOver(false);
-                  }
-                }}
-                onDrop={e => {
-                  setTermDragOver(false);
-                  e.preventDefault();
-                  let raw = "";
-                  try { raw = e.dataTransfer.getData("text/plain"); } catch { /* WKWebView may block getData */ }
-                  raw = raw || (window as any).__weterm_drag?.raw || "";
-                  let data: any = null;
-                  if (raw?.startsWith("weterm:")) {
-                    try { data = JSON.parse(raw.slice(7)); } catch {}
-                  } else if (raw?.startsWith("weterm-batch:")) {
-                    try { const arr = JSON.parse(raw.slice(14)); data = arr[0]; } catch {}
-                  }
-                  if (!data && (window as any).__weterm_drag) {
-                    const d = (window as any).__weterm_drag;
-                    data = Array.isArray(d) ? d[0] : d;
-                  }
-                  if (data?.path) {
-                    terminalRef.current?.pasteText(data.path);
-                  }
-                }}
-              >
-                <SshTerminal key={activeSession.id} ref={terminalRef} session={activeSession} onCommand={handleCommand} fontSize={settings.terminalFontSize} fontFamily={settings.terminalFontFamily} onFontSizeChange={(size) => setSettings(prev => ({ ...prev, terminalFontSize: size }))} isRecording={!!recording && recording.sessionId === activeSession.id} onRecordingData={handleRecordingData} terminalBgColor={settings.terminalBgColor} terminalFgColor={settings.terminalFgColor} />
+              <div className={`term-workspace ${terminalLayout}`}>
+                {(terminalLayout === "single" || visibleSessions.length === 0) && activeSession
+                  ? renderTerminalPane(activeSession)
+                  : visibleSessions.map(s => renderTerminalPane(s))}
               </div>
             </div>
-          ) : (
+          )}
+          {editor && (
+            <div className="editor-overlay">
+              <FileEditor sessionId={editor.sessionId} path={editor.path} fileName={editor.name} onClose={() => setEditor(null)} onSaved={() => setEditor(null)} />
+            </div>
+          )}
+          {!editor && !(activeSession || visibleSessions.length > 0) && (
             <div className="welcome">
               <div className="welcome-brand">
                 <img src="/weterm-blink.gif" alt="" className="welcome-logo" />
@@ -2095,23 +2205,6 @@ export default function App() {
               <ResizeHandle direction="horizontal" onResize={handleNotepadResize} />
             )}
 
-            {/* ── 3. Monitor Panel (DISABLED — perf) ── */}
-            {/* {settings.showTasksTab && settings.showMonitorTab && (
-              <ResizeHandle direction="horizontal" onResize={handleMonitorResize} />
-            )}
-            {settings.showMonitorTab && (
-              <div style={monitorHeight !== null ? { flex: `0 0 ${monitorHeight}px`, display: "flex", flexDirection: "column", overflow: "hidden", minHeight: 0 } : { flex: "0 0 200px", display: "flex", flexDirection: "column", overflow: "hidden", minHeight: 0 }}>
-                <MonitorPanel
-                  isRemote={!!activeSession}
-                  sessionId={activeId}
-                  width={activityLogWidth || 260}
-                />
-              </div>
-            )}
-            {settings.showMonitorTab && settings.showNotepadTab && (
-              <ResizeHandle direction="horizontal" onResize={handleNotepadResize} />
-            )} */}
-
             {/* ── 3. Notepad (bottom) ── */}
             {settings.showNotepadTab && (
               <Notepad savePath={settings.notepadSavePath} height={notepadHeight ?? undefined} fontFamily={settings.notepadFontFamily} fontSize={settings.notepadFontSize} />
@@ -2134,50 +2227,60 @@ export default function App() {
           {dragGhost.label}
         </div>
       )}
-      {showSettings && (
-        <SettingsModal
-          settings={settings}
-          onUpdate={handleSaveSettings}
-          onClose={() => setShowSettings(false)}
-          onResetDefaults={handleResetDefaults}
-        />
-      )}
-      {conflict && (
-        <ConfirmReplaceModal
-          fileName={conflict.fileName}
-          copyName={conflict.copyName}
-          onReplace={conflict.onReplace}
-          onRename={conflict.onRename}
-          onCancel={conflict.onCancel}
-        />
-      )}
-      {pickerPanel && (
-        <ConnectionPickerModal
-          title={pickerPanel === "top" ? "Top Panel — Connect" : "Bottom Panel — Connect"}
-          history={history}
-          onConnect={handlePickerConnect}
-          onReconnect={handlePickerReconnect}
-          onUpdateConnection={handleUpdateConnection}
-          onDeleteConnection={handleDeleteConnection}
-          onLocal={handlePickerLocal}
-          onClose={() => setPickerPanel(null)}
-          allowLocal={pickerPanel !== "top"}
-        />
-      )}
-      {namePrompt && (
-        <NamePromptModal
-          title={namePrompt.title}
-          label={namePrompt.label}
-          initialValue={namePrompt.initialValue}
-          onSubmit={namePrompt.onSubmit}
-          onClose={() => setNamePrompt(null)}
-        />
-      )}
-      {showRecap && (
-        <Suspense fallback={null}>
-          <RecapPanel onClose={() => setShowRecap(false)} />
-        </Suspense>
-      )}
+      <SettingsModal
+        show={showSettings}
+        settings={settings}
+        onUpdate={handleSaveSettings}
+        onClose={() => setShowSettings(false)}
+        onResetDefaults={handleResetDefaults}
+      />
+      <ConfirmReplaceModal
+        show={!!conflict}
+        fileName={lastConflict?.fileName ?? ""}
+        copyName={lastConflict?.copyName ?? ""}
+        onReplace={lastConflict?.onReplace ?? (() => {})}
+        onRename={lastConflict?.onRename ?? (() => {})}
+        onCancel={lastConflict?.onCancel ?? (() => {})}
+      />
+      <ConnectionPickerModal
+        show={!!pickerPanel}
+        title={lastPickerPanel === "top" ? "Top Panel - Connect" : "Bottom Panel - Connect"}
+        history={history}
+        onConnect={handlePickerConnect}
+        onReconnect={handlePickerReconnect}
+        onUpdateConnection={handleUpdateConnection}
+        onDeleteConnection={handleDeleteConnection}
+        onReorder={handleReorderHistory}
+        onLocal={handlePickerLocal}
+        onClose={() => setPickerPanel(null)}
+        allowLocal={lastPickerPanel !== "top"}
+      />
+      <NamePromptModal
+        show={!!namePrompt}
+        title={lastNamePrompt?.title ?? ""}
+        label={lastNamePrompt?.label ?? ""}
+        initialValue={lastNamePrompt?.initialValue ?? ""}
+        onSubmit={lastNamePrompt?.onSubmit ?? (async () => {})}
+        onClose={() => setNamePrompt(null)}
+      />
+      <Modal show={!!pendingPaste} onClose={cancelPaste} maxWidth={420}>
+        <div className="settings-header">
+          <h3>Paste multi-line text?</h3>
+        </div>
+        <div className="paste-preview">
+          <span className="paste-preview-count">
+            {pendingPaste ? pendingPaste.text.split(/\r?\n/).length : 0} lines
+          </span>
+          <pre>{pendingPaste?.text.slice(0, 600)}{(pendingPaste?.text.length ?? 0) > 600 ? "\n…" : ""}</pre>
+        </div>
+        <div className="cp-form-actions" style={{ justifyContent: "flex-end" }}>
+          <button className="btn btn-sm btn-ghost" onClick={cancelPaste}>Cancel</button>
+          <button className="btn btn-sm" onClick={confirmPaste}>Paste</button>
+        </div>
+      </Modal>
+      <Suspense fallback={null}>
+        <RecapPanel show={showRecap} onClose={() => setShowRecap(false)} />
+      </Suspense>
     </div>
   );
 }

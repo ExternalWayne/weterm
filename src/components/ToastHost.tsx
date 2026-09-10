@@ -1,16 +1,21 @@
 import { useSyncExternalStore } from "react";
+import { AlertCircle, CheckCircle2 } from "lucide-react";
 import { clearToast, toastStore } from "../toastStore";
+import { SpringSurface, useLast } from "../ui/spring";
 
 export default function ToastHost() {
   const toast = useSyncExternalStore(toastStore.subscribe, toastStore.getSnapshot);
-  if (!toast) return null;
+  const lastToast = useLast(toast);
+  const kind = lastToast?.kind ?? "info";
   return (
-    <div
-      className={`toast toast-${toast.kind}`}
+    <SpringSurface
+      show={!!toast}
+      className={`toast toast-${kind}`}
       onClick={clearToast}
       title="Click to dismiss"
     >
-      {toast.message}
-    </div>
+      {kind === "error" ? <AlertCircle size={15} /> : <CheckCircle2 size={15} />}
+      {lastToast?.message}
+    </SpringSurface>
   );
 }

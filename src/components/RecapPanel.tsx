@@ -3,8 +3,10 @@ import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "xterm";
 import { FitAddon } from "xterm-addon-fit";
 import "xterm/css/xterm.css";
+import { Play, RefreshCw, Square, X } from "lucide-react";
 import { getTerminalTheme } from "../terminalTheme";
 import { showToast } from "../toastStore";
+import { Modal } from "../ui/spring";
 
 interface RecapEvent { t: number; d: string; type: "output" | "input"; }
 
@@ -19,6 +21,7 @@ interface RecordingDetail {
 }
 
 interface Props {
+  show: boolean;
   onClose: () => void;
 }
 
@@ -28,7 +31,7 @@ function fmtSize(b: number): string {
   return `${(b / 1048576).toFixed(1)}MB`;
 }
 
-export default function RecapPanel({ onClose }: Props) {
+export default function RecapPanel({ show, onClose }: Props) {
   const [recordings, setRecordings] = useState<RecordingSummary[]>([]);
   const [selected, setSelected] = useState<RecordingDetail | null>(null);
   const [playing, setPlaying] = useState(false);
@@ -45,7 +48,10 @@ export default function RecapPanel({ onClose }: Props) {
     } catch { /* ignore */ }
   };
 
-  useEffect(() => { loadList(); }, []);
+  useEffect(() => {
+    if (!show) return;
+    loadList();
+  }, [show]);
 
   const loadAndPlay = async (id: string) => {
     stopPlayback();
@@ -113,17 +119,16 @@ export default function RecapPanel({ onClose }: Props) {
   }, []);
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal recap-panel" onClick={e => e.stopPropagation()} style={{ width: 700, maxHeight: "85vh" }}>
-        <div className="settings-header">
-          <h3>Recap — Session Recordings</h3>
-          <button className="settings-close" onClick={onClose}>✕</button>
-        </div>
+    <Modal show={show} onClose={onClose} className="recap-panel">
+      <div className="settings-header">
+        <h3>Recap - Session Recordings</h3>
+        <button className="settings-close" onClick={onClose} aria-label="Close recordings"><X size={15} /></button>
+      </div>
         <div className="recap-layout">
           {/* Left: recording list */}
           <div className="recap-list">
             <div className="recap-list-toolbar">
-              <button className="cp-new-btn" onClick={loadList}>↻ Refresh</button>
+              <button className="cp-new-btn" onClick={loadList}><RefreshCw size={14} /> Refresh</button>
             </div>
             <div className="recap-list-body">
               {recordings.length === 0 ? (
@@ -149,7 +154,7 @@ export default function RecapPanel({ onClose }: Props) {
                       className="tp-cancel"
                       onClick={e => { e.stopPropagation(); handleDelete(r.id); }}
                       title="Delete"
-                    >✕</button>
+                    ><X size={12} /></button>
                   </div>
                 ))
               )}
@@ -162,9 +167,9 @@ export default function RecapPanel({ onClose }: Props) {
                 <div className="recap-player-bar">
                   <span className="recap-player-title">{selected.name}</span>
                   {!playing ? (
-                    <button className="btn btn-sm" onClick={startPlayback}>▶ Play</button>
+                    <button className="btn btn-sm" onClick={startPlayback}><Play size={13} /> Play</button>
                   ) : (
-                    <button className="btn btn-sm" onClick={stopPlayback}>⏹ Stop</button>
+                    <button className="btn btn-sm" onClick={stopPlayback}><Square size={12} /> Stop</button>
                   )}
                 </div>
                 <div ref={replayRef} className="recap-terminal" />
@@ -173,8 +178,7 @@ export default function RecapPanel({ onClose }: Props) {
               <div className="al-empty" style={{ marginTop: 50 }}>Select a recording to play</div>
             )}
           </div>
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

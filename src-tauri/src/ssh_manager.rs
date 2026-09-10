@@ -23,7 +23,7 @@ fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
 }
 
 fn known_hosts_path() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").map_err(|_| "No HOME".to_string())?;
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME".to_string())?;
     let dir = std::path::Path::new(&home).join(".weterm");
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir .weterm: {}", e))?;
     Ok(dir.join("known_hosts"))

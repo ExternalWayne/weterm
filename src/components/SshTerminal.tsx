@@ -6,17 +6,17 @@ import "xterm/css/xterm.css";
 import type { SessionConfig } from "../types";
 import { getTerminalTheme } from "../terminalTheme";
 
-interface Props { session: SessionConfig; onCommand?: (command: string) => void; fontSize?: number; fontFamily?: string; onFontSizeChange?: (size: number) => void; isRecording?: boolean; onRecordingData?: (data: string, type: "output" | "input") => void; terminalBgColor?: string; terminalFgColor?: string; }
+interface Props { session: SessionConfig; onCommand?: (command: string) => void; fontSize?: number; fontFamily?: string; onFontSizeChange?: (size: number) => void; isRecording?: boolean; onRecordingData?: (data: string, type: "output" | "input") => void; onPasteConfirm?: (text: string) => Promise<boolean>; terminalBgColor?: string; terminalFgColor?: string; }
 
 export interface SshTerminalHandle {
   pasteText: (text: string) => void;
 }
 
-const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTerminal({ session, onCommand, fontSize, fontFamily, onFontSizeChange, isRecording, onRecordingData, terminalBgColor, terminalFgColor }, ref) {
+const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTerminal({ session, onCommand, fontSize, fontFamily, onFontSizeChange, isRecording, onRecordingData, onPasteConfirm, terminalBgColor, terminalFgColor }, ref) {
   const elRef = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
-  const poll = useRef<ReturnType<typeof setInterval> | null>(null);
+  const poll = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cmdBuf = useRef("");
   const onCommandRef = useRef(onCommand);
   onCommandRef.current = onCommand;
@@ -26,6 +26,8 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
   isRecordingRef.current = isRecording;
   const onRecordingDataRef = useRef(onRecordingData);
   onRecordingDataRef.current = onRecordingData;
+  const onPasteConfirmRef = useRef(onPasteConfirm);
+  onPasteConfirmRef.current = onPasteConfirm;
 
   // Expose pasteText so parent can insert text into the terminal (e.g. double-click activity log)
   // Writes directly to PTY only — PTY echo handles display, avoiding double-render
@@ -53,7 +55,14 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
     // Use onData — handles ALL keyboard input including:
     // regular keys, Enter, Backspace, Tab, arrows, Ctrl+key, paste, etc.
     // Fire-and-forget: PTY echo/output is captured by the polling loop below.
-    t.onData((data) => {
+    t.onData(async (data) => {
+      // Multi-line paste safety: ask before sending multi-line text.
+      const isPaste = (data.includes("\r") || data.includes("\n")) && data.length > 1;
+      if (isPaste && onPasteConfirmRef.current) {
+        const ok = await onPasteConfirmRef.current(data);
+        if (!ok) return;
+      }
+
       invoke("ssh_terminal_write", { id: session.id, data }).catch(() => {});
 
       // Recap recording: capture user input
@@ -81,22 +90,22 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
       invoke("ssh_terminal_resize", { id: session.id, cols, rows }).catch(() => {});
     });
 
-    // Poll PTY output at 30ms intervals — handles both echo and command output.
-    // Never stops on error (transient errors should not kill the poll).
-    poll.current = setInterval(async () => {
+    // Poll PTY output with chained timeouts — handles both echo and command
+    // output without letting slow IPC calls stack up into a backlog.
+    const tick = async () => {
       try {
         const o = await invoke<string>("ssh_terminal_read", { id: session.id });
         if (o && term.current) {
           term.current.write(o);
-          // Force re-render after PTY write (fixes blank screen after vim/nano exit)
-          (term.current as any).refresh?.();
           // Recap recording: capture PTY output
           if (isRecordingRef.current) {
             onRecordingDataRef.current?.(o, "output");
           }
         }
       } catch { /* keep polling — connection may recover */ }
-    }, 30);
+      if (poll.current) poll.current = setTimeout(tick, 20);
+    };
+    poll.current = setTimeout(tick, 20);
 
     // Initial fit + PTY resize notification
     fit.fit();
@@ -121,7 +130,7 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
     document.addEventListener("wheel", onWheel, { passive: false, capture: true });
 
     return () => {
-      if (poll.current) clearInterval(poll.current);
+      if (poll.current) { clearTimeout(poll.current); poll.current = null; }
       document.removeEventListener("wheel", onWheel, { capture: true });
       ro.disconnect();
       t.dispose();

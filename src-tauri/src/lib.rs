@@ -19,9 +19,20 @@ pub struct SavedConnection {
     pub port: u16,
     pub username: String,
     pub auth_type: String,
+    #[serde(default)]
     pub key_path: Option<String>,
     /// Whether the password is stored in macOS Keychain (not in this file)
+    #[serde(default)]
     pub has_keychain_secret: bool,
+    /// Optional session management metadata (group folder, favorite, recency, order).
+    #[serde(default)]
+    pub group: Option<String>,
+    #[serde(default)]
+    pub favorite: Option<bool>,
+    #[serde(default)]
+    pub last_used: Option<u64>,
+    #[serde(default)]
+    pub order: Option<u64>,
 }
 
 #[derive(Debug, Serialize)]
@@ -124,7 +135,7 @@ fn delete_from_keychain(username: &str, host: &str) {
 }
 
 fn connections_path() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").map_err(|_| "No HOME")?;
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
     let dir = std::path::Path::new(&home).join(".weterm");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("connections.json"))
@@ -362,10 +373,10 @@ async fn sftp_list_files(
 /// Expand ~ and ~/ in paths. Returns the resolved path with HOME substituted.
 fn resolve_tilde(path: &str) -> String {
     if path.starts_with("~/") {
-        let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
         home + &path[1..]
     } else if path == "~" {
-        std::env::var("HOME").unwrap_or_else(|_| "/tmp".into())
+        std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into())
     } else {
         path.to_string()
     }
@@ -1203,6 +1214,17 @@ pub struct AppSettings {
     // Monitor panel
     #[serde(default = "default_true")]
     pub show_monitor_tab: bool,
+    // Monitor refresh interval in ms
+    #[serde(default = "default_monitor_refresh_ms")]
+    pub monitor_refresh_ms: u64,
+    // CPU/MEM alert thresholds (percent); 0 disables alerts
+    #[serde(default = "default_monitor_cpu_alert")]
+    pub monitor_cpu_alert: f64,
+    #[serde(default = "default_monitor_mem_alert")]
+    pub monitor_mem_alert: f64,
+    // Number of consecutive over-threshold samples before alerting
+    #[serde(default = "default_monitor_alert_streak")]
+    pub monitor_alert_streak: u32,
     // Terminal background color (default: pure black)
     #[serde(default = "default_terminal_bg_color")]
     pub terminal_bg_color: String,
@@ -1248,8 +1270,20 @@ fn default_status_style() -> String {
     "text".into()
 }
 fn default_activity_save_path() -> String {
-    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".into());
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
     format!("{}/.weterm/activity", home)
+}
+fn default_monitor_refresh_ms() -> u64 {
+    5000
+}
+fn default_monitor_cpu_alert() -> f64 {
+    0.0
+}
+fn default_monitor_mem_alert() -> f64 {
+    0.0
+}
+fn default_monitor_alert_streak() -> u32 {
+    3
 }
 fn default_terminal_bg_color() -> String {
     "#000000".into()
@@ -1287,6 +1321,10 @@ impl Default for AppSettings {
             notepad_save_path: default_notepad_save_path(),
             activity_save_path: default_activity_save_path(),
             show_monitor_tab: true,
+            monitor_refresh_ms: default_monitor_refresh_ms(),
+            monitor_cpu_alert: default_monitor_cpu_alert(),
+            monitor_mem_alert: default_monitor_mem_alert(),
+            monitor_alert_streak: default_monitor_alert_streak(),
             terminal_bg_color: "#000000".into(),
             terminal_fg_color: "#f5f5f7".into(),
         }
@@ -1294,7 +1332,7 @@ impl Default for AppSettings {
 }
 
 fn settings_path() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").map_err(|_| "No HOME")?;
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
     let dir = std::path::Path::new(&home).join(".weterm");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("settings.json"))
@@ -1539,7 +1577,7 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
 
 #[tauri::command]
 async fn get_home_dir() -> Result<String, String> {
-    async_runtime::spawn_blocking(|| std::env::var("HOME").map_err(|_| "No HOME".to_string()))
+    async_runtime::spawn_blocking(|| std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME".to_string()))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -1595,7 +1633,7 @@ async fn local_read_file(path: String) -> Result<String, String> {
 // ── Recording (Recap) commands ──
 
 fn recordings_dir() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").map_err(|_| "No HOME")?;
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
     let dir = std::path::Path::new(&home)
         .join(".weterm")
         .join("recordings");
@@ -1698,7 +1736,7 @@ async fn delete_recording(id: String) -> Result<(), String> {
 // ── Drag-out to Finder support ──
 
 fn cache_dir() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").map_err(|_| "No HOME")?;
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
     let dir = std::path::Path::new(&home).join(".weterm").join("cache");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
@@ -1760,7 +1798,7 @@ pub struct CustomCommand {
 }
 
 fn custom_commands_path() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").map_err(|_| "No HOME")?;
+    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
     let dir = std::path::Path::new(&home).join(".weterm");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("custom_commands.json"))

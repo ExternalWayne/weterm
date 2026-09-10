@@ -1,10 +1,13 @@
 import { useState, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { AlertTriangle, Check, ChevronDown, RotateCcw, X } from "lucide-react";
 import type { AppSettings } from "../types";
 import { showToast } from "../toastStore";
+import { Modal } from "../ui/spring";
 
 interface Props {
+  show: boolean;
   settings: AppSettings;
   onUpdate: (s: AppSettings) => void;
   onClose: () => void;
@@ -78,7 +81,7 @@ function FontSelector({ label, value, fonts, onChange }: {
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span>{label}</span>
         <span className="font-selector-trigger" onClick={() => setOpen(!open)} title="Click to choose font">
-          {current} {open ? "▲" : "▼"}
+          {current} <ChevronDown size={12} style={{ color: "var(--fg3)" }} />
         </span>
       </div>
       {open && (
@@ -87,7 +90,7 @@ function FontSelector({ label, value, fonts, onChange }: {
             <div key={f} className={`font-selector-item${f === current ? " selected" : ""}`}
               onClick={() => { onChange(f); setOpen(false); }}>
               <span style={{ fontFamily: f, fontSize: 13 }}>{f}</span>
-              {f === current && <span style={{ color: "var(--ac)", fontSize: 10 }}>✓</span>}
+              {f === current && <Check size={11} style={{ color: "var(--ac)" }} />}
             </div>
           ))}
         </div>
@@ -96,7 +99,7 @@ function FontSelector({ label, value, fonts, onChange }: {
   );
 }
 
-export default function SettingsModal({ settings, onUpdate, onClose, onResetDefaults }: Props) {
+export default function SettingsModal({ show, settings, onUpdate, onClose, onResetDefaults }: Props) {
   const set = (k: keyof AppSettings, v: boolean | number | string) => onUpdate({ ...settings, [k]: v });
 
   const handleClearKnownHosts = async () => {
@@ -142,6 +145,7 @@ export default function SettingsModal({ settings, onUpdate, onClose, onResetDefa
     }
     return init;
   });
+  const [themeJson, setThemeJson] = useState("");
 
   const updateCustomColor = (key: string, color: string) => {
     const next = { ...customColors, [key]: color };
@@ -158,15 +162,48 @@ export default function SettingsModal({ settings, onUpdate, onClose, onResetDefa
     }
   };
 
-  return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal settings-modal" onClick={e => e.stopPropagation()}>
-        <div className="settings-header">
-          <h3>Settings</h3>
-          <button className="settings-close" onClick={onClose}>✕</button>
-        </div>
+  const applyThemeJson = () => {
+    try {
+      const obj = JSON.parse(themeJson) as unknown;
+      if (typeof obj !== "object" || obj === null || Array.isArray(obj)) throw new Error("invalid");
+      const clean: Record<string, string> = {};
+      for (const [k, v] of Object.entries(obj)) {
+        if (k.startsWith("--") && typeof v === "string" && v.trim()) clean[k] = v.trim();
+      }
+      if (Object.keys(clean).length === 0) throw new Error("no css vars");
+      setCustomColors(clean);
+      set("customColors", JSON.stringify(clean));
+      set("theme", "custom");
+      for (const [k, v] of Object.entries(clean)) {
+        document.documentElement.style.setProperty(k, v);
+      }
+      document.documentElement.setAttribute("data-theme", "custom");
+      setThemeJson("");
+      showToast("Theme imported and applied", "info");
+    } catch {
+      showToast("Invalid theme JSON: expected { \"--bg\": \"#1c1c1e\", ... }");
+    }
+  };
 
-        <div className="settings-body">
+  const exportThemeJson = async () => {
+    const raw = settings.customColors;
+    if (!raw) return;
+    try {
+      await navigator.clipboard.writeText(raw);
+      showToast("Theme JSON copied", "info");
+    } catch {
+      showToast("Copy failed");
+    }
+  };
+
+  return (
+    <Modal show={show} onClose={onClose} className="settings-modal">
+      <div className="settings-header">
+        <h3>Settings</h3>
+        <button className="settings-close" onClick={onClose} aria-label="Close settings"><X size={15} /></button>
+      </div>
+
+      <div className="settings-body">
           {/* Right Panel */}
           <fieldset className="settings-group">
             <legend>Right Panel</legend>
@@ -182,11 +219,6 @@ export default function SettingsModal({ settings, onUpdate, onClose, onResetDefa
               <input type="checkbox" checked={settings.showNotepadTab} onChange={e => set("showNotepadTab", e.target.checked)} />
               <span>Show Notepad panel</span>
             </label>
-{/* Monitor panel temporarily disabled (perf) */}
-            {/* <label className="settings-row">
-              <input type="checkbox" checked={!!settings.showMonitorTab} onChange={e => set("showMonitorTab", e.target.checked)} />
-              <span>Show Monitor panel</span>
-            </label> */}
             <div className="settings-row"><span>Notepad save path</span>
               <input type="text" className="settings-num" style={{width:200}} value={settings.notepadSavePath} onChange={e => set("notepadSavePath", e.target.value)} /></div>
             <div className="settings-row"><span>Record save path</span>
@@ -264,6 +296,17 @@ export default function SettingsModal({ settings, onUpdate, onClose, onResetDefa
                 ))}
               </div>
             )}
+
+            <div style={{ marginTop: 10, borderTop: "1px solid var(--glass-hairline)", paddingTop: 10 }}>
+              <div style={{ fontSize: 10, fontWeight: 600, color: "var(--fg2)", marginBottom: 6 }}>Import / Export Theme JSON</div>
+              <textarea className="theme-import-input" rows={3} value={themeJson}
+                onChange={e => setThemeJson(e.target.value)}
+                placeholder='{"--bg":"#1c1c1e","--ac":"#0a84ff", ...}' />
+              <div style={{ display: "flex", gap: 6, marginTop: 6 }}>
+                <button className="btn btn-sm btn-ghost" onClick={applyThemeJson} disabled={!themeJson.trim()}>Apply JSON</button>
+                <button className="btn btn-sm btn-ghost" onClick={exportThemeJson} disabled={!settings.customColors}>Copy Export</button>
+              </div>
+            </div>
           </fieldset>
 
           {/* Fonts */}
@@ -292,7 +335,7 @@ export default function SettingsModal({ settings, onUpdate, onClose, onResetDefa
                   notepadFontSize: 11,
                 });
               }}
-            >↺ Reset Fonts to Defaults</button>
+            ><RotateCcw size={12} /> Reset Fonts to Defaults</button>
           </fieldset>
 
           {/* Status Bar */}
@@ -343,10 +386,9 @@ export default function SettingsModal({ settings, onUpdate, onClose, onResetDefa
               onClick={handleResetClick}
               title={resetConfirming ? "Click again to confirm reset" : "Restore all settings to their original default values"}
               style={resetConfirming ? { fontWeight: 700, animation: "pulse 0.8s ease-in-out infinite" } : undefined}
-            >{resetConfirming ? "⚠ Click again to confirm reset" : "↺ Reset All Settings to Defaults"}</button>
+            >{resetConfirming ? <><AlertTriangle size={12} /> Click again to confirm reset</> : <><RotateCcw size={12} /> Reset All Settings to Defaults</>}</button>
           </div>
-        </div>
       </div>
-    </div>
+    </Modal>
   );
 }

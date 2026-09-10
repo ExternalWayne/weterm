@@ -1,4 +1,8 @@
 import { useState, memo, useSyncExternalStore, useCallback } from "react";
+import {
+  ArrowDown, ArrowUp, Check, CircleSlash, History, ListTodo,
+  MoveDown, MoveUp, Search, X,
+} from "lucide-react";
 import type { TransferItem } from "../App";
 import type { ActivityEntry } from "../types";
 import { progressStore } from "../progressStore";
@@ -77,15 +81,15 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
 
   const arrow = (t: TransferItem) => {
     const hasCross = t.crossDir;
-    if (hasCross === "to-top") return <span className="tp-arrow tp-arrow-red">↑</span>;
-    if (hasCross === "to-bottom") return <span className="tp-arrow tp-arrow-blue">↑</span>;
-    if (t.direction === "upload") return <span className="tp-arrow tp-arrow-up">↑</span>;
-    return <span className="tp-arrow tp-arrow-down">↓</span>;
+    if (hasCross === "to-top") return <span className="tp-arrow tp-arrow-red"><MoveUp size={14} /></span>;
+    if (hasCross === "to-bottom") return <span className="tp-arrow tp-arrow-blue"><MoveDown size={14} /></span>;
+    if (t.direction === "upload") return <span className="tp-arrow tp-arrow-up"><ArrowUp size={14} /></span>;
+    return <span className="tp-arrow tp-arrow-down"><ArrowDown size={14} /></span>;
   };
 
   const historyIcon = (entry: ActivityEntry) => {
-    if (entry.type === "upload") return <span className="tp-arrow tp-arrow-up">↑</span>;
-    return <span className="tp-arrow tp-arrow-down">↓</span>;
+    if (entry.type === "upload") return <span className="tp-arrow tp-arrow-up"><ArrowUp size={14} /></span>;
+    return <span className="tp-arrow tp-arrow-down"><ArrowDown size={14} /></span>;
   };
 
   // Group history by day, with search filter
@@ -114,7 +118,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
             className="tp-toggle-btn"
             onClick={() => setShowHistory(!showHistory)}
             title={showHistory ? "Show active tasks" : "Show transfer history"}
-          >{showHistory ? "Tasks" : "History"}</button>
+          >{showHistory ? <><ListTodo size={12} /> Tasks</> : <><History size={12} /> History</>}</button>
         </div>
       </div>
 
@@ -122,6 +126,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
         <div className="tp-body">
           {/* Search filter */}
           <div className="fb-search">
+            <Search className="fb-search-icon" size={13} />
             <input
               className="fb-search-input"
               placeholder="Search tasks..."
@@ -170,7 +175,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{i + 1}</span>
                         {arrow(mt)}
                         <span className="tp-task-name" title={taskPathDesc(mt)}>{taskFileName(mt)}</span>
-                        <button className="tp-cancel" onClick={() => onCancel(mt.id)} title="Cancel">✕</button>
+                        <button className="tp-cancel" onClick={() => onCancel(mt.id)} title="Cancel"><X size={12} /></button>
                       </div>
                       <div className="tp-task-path" title={taskPathDesc(mt)}>{taskPathDesc(mt)}</div>
                       <div className="tp-task-row2">
@@ -208,7 +213,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{activeTransfers.length + i + 1}</span>
                         {arrow(t)}
                         <span className="tp-task-name" title={taskPathDesc(t)}>{taskFileName(t)}</span>
-                        <button className="tp-cancel" onClick={() => onCancel(t.id)} title="Cancel">✕</button>
+                        <button className="tp-cancel" onClick={() => onCancel(t.id)} title="Cancel"><X size={12} /></button>
                       </div>
                       <div className="tp-task-path" title={taskPathDesc(t)}>{taskPathDesc(t)}</div>
                       <div className="tp-task-row2">
@@ -231,7 +236,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         {arrow(mt)}
                         <span className="tp-task-name" title={taskPathDesc(mt)}>{taskFileName(mt)}</span>
                         <span className={`tp-status-badge tp-status-${mt.status}`}>
-                          {mt.status === "done" ? "✓" : mt.status === "error" ? "✗" : "⊘"}
+                          {mt.status === "done" ? <Check size={12} /> : mt.status === "error" ? <X size={12} /> : <CircleSlash size={12} />}
                         </span>
                       </div>
                       <div className="tp-task-path" title={taskPathDesc(mt)}>{taskPathDesc(mt)}</div>

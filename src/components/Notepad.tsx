@@ -1,8 +1,12 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { save, open, ask } from "@tauri-apps/plugin-dialog";
+import {
+  Download, FilePlus2, FileText, FileUp, FolderOpen, NotebookPen, Save, X,
+} from "lucide-react";
 import type { NotepadFileInfo } from "../types";
 import { showToast } from "../toastStore";
+import { SpringSurface } from "../ui/spring";
 
 const LAST_FILE_KEY = "weterm_notepad_last_file";
 
@@ -254,7 +258,7 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
           onClick={() => { refreshFiles(); setShowFiles(!showFiles); }}
           title="Browse saved documents"
         >
-          📝 Notepad
+          <NotebookPen size={13} style={{ color: "var(--ac2)" }} /> Notepad
           {renaming ? (
             <input
               className="np-rename-input"
@@ -277,31 +281,29 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
       </div>
       {/* Toolbar — wraps when panel is narrow */}
       <div className="np-toolbar">
-        <button onClick={() => { refreshFiles(); setShowFiles(!showFiles); }} title="Browse saved documents" className="btn btn-sm">{showFiles ? "▲" : ""} Browse</button>
-        <button onClick={handleNewFile} title="Create a new document" className="btn btn-sm">New</button>
-        <button onClick={handleBrowseFiles} title="Open a file from your Mac" className="btn btn-sm">Open</button>
-        <button onClick={handleSave} title="Save to Weterm notepad" className="btn btn-sm">Save</button>
-        <button onClick={handleSaveAs} title="Export to a file on your Mac" className="btn btn-sm">Export</button>
+        <button onClick={() => { refreshFiles(); setShowFiles(!showFiles); }} title="Browse saved documents" className="icon-btn"><FolderOpen size={14} /></button>
+        <button onClick={handleNewFile} title="Create a new document" className="icon-btn"><FilePlus2 size={14} /></button>
+        <button onClick={handleBrowseFiles} title="Open a file from your Mac" className="icon-btn"><FileUp size={14} /></button>
+        <button onClick={handleSave} title="Save to Weterm notepad" className="icon-btn"><Save size={14} /></button>
+        <button onClick={handleSaveAs} title="Export to a file on your Mac" className="icon-btn"><Download size={14} /></button>
       </div>
 
       {/* File list dropdown */}
-      {showFiles && (
-        <div className="np-file-list">
-          {files.length === 0 ? (
-            <div className="al-empty">No saved documents</div>
-          ) : (
-            files.map(f => (
-              <div key={f.name} className={`np-file-item${f.name === fileName ? " active" : ""}`}>
-                <span className="np-file-info" onClick={() => loadFile(f.name)}>
-                  📄 {f.name}
-                  <span className="np-file-meta">{f.modified}</span>
-                </span>
-                <button className="np-file-delete" onClick={e => { e.stopPropagation(); handleDeleteFile(f.name); }} title="Delete">✕</button>
-              </div>
-            ))
-          )}
-        </div>
-      )}
+      <SpringSurface show={showFiles} className="np-file-list">
+        {files.length === 0 ? (
+          <div className="al-empty">No saved documents</div>
+        ) : (
+          files.map(f => (
+            <div key={f.name} className={`np-file-item${f.name === fileName ? " active" : ""}`}>
+              <span className="np-file-info" onClick={() => loadFile(f.name)}>
+                <FileText size={13} style={{ color: "var(--fg3)" }} /> {f.name}
+                <span className="np-file-meta">{f.modified}</span>
+              </span>
+              <button className="np-file-delete" onClick={e => { e.stopPropagation(); handleDeleteFile(f.name); }} title="Delete"><X size={12} /></button>
+            </div>
+          ))
+        )}
+      </SpringSurface>
 
       <textarea
         className="notepad-area"

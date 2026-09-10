@@ -1,5 +1,6 @@
 import { useState, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { Save, Undo2, X } from "lucide-react";
 
 interface Props { sessionId: string; path: string; fileName: string; onClose: () => void; onSaved?: () => void }
 
@@ -30,8 +31,8 @@ export default function FileEditor({ sessionId, path, fileName, onClose, onSaved
       <div className="editor-bar">
         <span className="editor-file">{fileName}</span>
         <div className="editor-actions">
-          {dirty && <><button className="btn btn-sm btn-success" onClick={save} disabled={saving}>{saving ? "Saving..." : "Save"}</button><button className="btn btn-sm btn-ghost" onClick={() => { setContent(orig); }}>Undo</button></>}
-          <button className="btn btn-sm btn-ghost" onClick={onClose}>Close</button>
+          {dirty && <><button className="btn btn-sm btn-success" onClick={save} disabled={saving}>{saving ? "Saving..." : <><Save size={12} /> Save</>}</button><button className="btn btn-sm btn-ghost" onClick={() => { setContent(orig); }}><Undo2 size={12} /> Undo</button></>}
+          <button className="btn btn-sm btn-ghost" onClick={onClose}><X size={12} /> Close</button>
         </div>
       </div>
       {loading ? <div className="editor-load">Loading...</div> :

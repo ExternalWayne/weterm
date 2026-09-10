@@ -1,0 +1,172 @@
+/* Browser-only preview shim for the Tauri IPC layer.
+   In a real Weterm window __TAURI_INTERNALS__ is provided by Tauri,
+   so this module is a no-op there and only makes `vite dev` previewable. */
+const tauri = (window as any).__TAURI_INTERNALS__;
+if (!tauri) {
+  const callbacks = new Map<number, (...args: unknown[]) => void>();
+  let callbackId = 0;
+
+  const sampleFiles = [
+    { name: "Projects", path: "/Users/binliu/Desktop/Projects", is_dir: true, size: 0, permissions: "drwxr-xr-x", modified: "Aug 12 09:41", owner: "binliu  staff", group: "staff" },
+    { name: "Screenshots", path: "/Users/binliu/Desktop/Screenshots", is_dir: true, size: 0, permissions: "drwxr-xr-x", modified: "Aug 11 18:02", owner: "binliu  staff", group: "staff" },
+    { name: "release-notes.md", path: "/Users/binliu/Desktop/release-notes.md", is_dir: false, size: 24576, permissions: "-rw-r--r--", modified: "Aug 12 10:15", owner: "binliu  staff", group: "staff" },
+    { name: "deploy.sh", path: "/Users/binliu/Desktop/deploy.sh", is_dir: false, size: 1320, permissions: "-rwxr-xr-x", modified: "Aug 10 22:47", owner: "binliu  staff", group: "staff" },
+    { name: "backup.tar.gz", path: "/Users/binliu/Desktop/backup.tar.gz", is_dir: false, size: 18874368, permissions: "-rw-r--r--", modified: "Aug 08 16:30", owner: "binliu  staff", group: "staff" },
+  ];
+
+  const defaultSettings = {
+    showCommandsTab: true,
+    showTasksTab: true,
+    maxSavedEntries: 10000,
+    maxDisplayEntries: 50,
+    showCpu: true,
+    showMem: true,
+    showLoginTime: true,
+    showDuration: true,
+    statusStyle: "text",
+    theme: "dark",
+    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
+    uiFontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
+    terminalFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
+    notepadFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
+    terminalFontSize: 13,
+    uiFontSize: 13,
+    notepadFontSize: 11,
+    showFileMeta: true,
+    showFilePermissions: true,
+    showFileOwner: true,
+    showFileModified: true,
+    showFileSize: true,
+    showNotepadTab: true,
+    notepadSavePath: "~/.weterm/notepad",
+    activitySavePath: "~/.weterm/activity",
+    showMonitorTab: false,
+    monitorRefreshMs: 5000,
+    monitorCpuAlert: 0,
+    monitorMemAlert: 0,
+    monitorAlertStreak: 3,
+    terminalBgColor: "#000000",
+    terminalFgColor: "#f5f5f7",
+  };
+
+  // Browser-only in-memory state so preview can exercise terminal I/O and recordings.
+  const terminalBuffers = new Map<string, string>();
+  const recordings = new Map<string, Record<string, unknown>>();
+
+  const invoke = async (cmd: string, args?: Record<string, unknown>) => {
+    switch (cmd) {
+      case "get_home_dir":
+        return "/Users/binliu";
+      case "ssh_connect":
+        return "/Users/binliu";
+      case "ssh_disconnect":
+        terminalBuffers.delete(String(args?.id ?? ""));
+        return null;
+      case "ssh_terminal_write": {
+        const id = String(args?.id ?? "");
+        const data = String(args?.data ?? "").replace(/\r/g, "\r\n");
+        terminalBuffers.set(id, (terminalBuffers.get(id) ?? "") + data);
+        return null;
+      }
+      case "ssh_terminal_read": {
+        const id = String(args?.id ?? "");
+        const out = terminalBuffers.get(id) ?? "";
+        terminalBuffers.set(id, "");
+        return out;
+      }
+      case "ssh_terminal_resize":
+      case "ssh_execute":
+        return null;
+      case "load_connections":
+        return [
+          { name: "Web Server", host: "example.com", port: 22, username: "root", authType: "password", hasKeychainSecret: true },
+          { name: "Home NAS", host: "192.168.1.8", port: 22, username: "admin", authType: "key", keyPath: "~/.ssh/id_rsa" },
+        ];
+      case "load_settings":
+        return { ...defaultSettings };
+      case "load_custom_commands":
+        return [
+          { id: "cmd-1", name: "Deploy", command: "./deploy.sh" },
+          { id: "cmd-2", name: "Disk", command: "df -h" },
+        ];
+      case "local_list_files":
+        return sampleFiles;
+      case "list_notepad_files":
+        return [{ name: "notes.txt", size: 240, modified: "Aug 12 09:12" }];
+      case "load_notepad":
+        return "Welcome to Weterm.\n\nNotes autosave to your notepad folder.";
+      case "save_recording": {
+        const rec = args as Record<string, unknown> | undefined;
+        const id = String(rec?.id ?? `rec_${Date.now()}`);
+        const startedAt = Number(rec?.startedAt ?? Date.now());
+        recordings.set(id, {
+          id,
+          name: rec?.name ?? "Recording",
+          session: rec?.session ?? "local",
+          started_at: startedAt,
+          events: rec?.events ?? [],
+        });
+        return null;
+      }
+      case "list_recordings":
+        return [...recordings.values()]
+          .map(r => {
+            const events = (r.events ?? []) as unknown[];
+            return {
+              id: r.id,
+              name: r.name,
+              session: r.session,
+              started_at: r.started_at,
+              event_count: events.length,
+              size_bytes: JSON.stringify(r).length,
+            };
+          })
+          .sort((a, b) => Number(b.started_at) - Number(a.started_at));
+      case "load_recording":
+        return recordings.get(String(args?.id ?? "")) ?? null;
+      case "delete_recording":
+        recordings.delete(String(args?.id ?? ""));
+        return null;
+      case "plugin:event|listen":
+        callbacks.set(args?.handler as number, (() => {}) as (...a: unknown[]) => void);
+        return args?.handler ?? 0;
+      case "plugin:event|unlisten":
+        return null;
+      case "plugin:dialog|message":
+        return "Yes";
+      case "plugin:dialog|save":
+      case "plugin:dialog|open":
+        return null;
+      case "save_settings":
+      case "save_activity_history":
+      case "save_custom_commands":
+      case "save_notepad":
+      case "delete_notepad_file":
+      case "local_create_dir":
+      case "local_delete":
+      case "clear_known_hosts":
+        return null;
+      default:
+        return null;
+    }
+  };
+
+  (window as any).__TAURI_INTERNALS__ = {
+    metadata: {
+      currentWindow: { label: "main" },
+      currentWebview: { label: "main", windowLabel: "main" },
+    },
+    invoke,
+    unregisterCallback: (id: number) => callbacks.delete(id),
+    unregisterListener: (id: number) => callbacks.delete(id),
+    transformCallback: (cb: (...args: unknown[]) => void) => {
+      const id = ++callbackId;
+      callbacks.set(id, cb);
+      return id;
+    },
+  };
+  (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
+    register: () => {},
+    unregisterListener: () => {},
+  };
+}
