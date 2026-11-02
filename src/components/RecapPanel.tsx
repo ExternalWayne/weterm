@@ -1,3 +1,4 @@
+import { ask } from "@tauri-apps/plugin-dialog";
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "xterm";
@@ -39,25 +40,28 @@ export default function RecapPanel({ show, onClose }: Props) {
   const termRef = useRef<Terminal | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const eventIdxRef = useRef(0);
+  const loadRequest = useRef(0);
   const startTimeRef = useRef(0);
 
   const loadList = async () => {
     try {
       const list = await invoke<RecordingSummary[]>("list_recordings");
       setRecordings(list);
-    } catch { /* ignore */ }
+    } catch (e) { showToast(`Cannot list recordings: ${e}`); }
   };
 
   useEffect(() => {
-    if (!show) return;
+    if (!show) { stopPlayback(); loadRequest.current++; termRef.current?.dispose(); termRef.current = null; return; }
     loadList();
   }, [show]);
 
   const loadAndPlay = async (id: string) => {
     stopPlayback();
+    const request = ++loadRequest.current;
+    termRef.current?.dispose(); termRef.current = null;
     try {
       const detail = await invoke<RecordingDetail>("load_recording", { id });
-      setSelected(detail);
+      if (request === loadRequest.current) setSelected(detail);
     } catch (e) { showToast("Load failed: " + String(e)); }
   };
 
@@ -88,7 +92,7 @@ export default function RecapPanel({ show, onClose }: Props) {
       const events = selected.events;
       let idx = eventIdxRef.current;
       while (idx < events.length && events[idx].t <= elapsed) {
-        t.write(events[idx].d);
+        if (events[idx].type === "output") t.write(events[idx].d);
         idx++;
       }
       eventIdxRef.current = idx;
@@ -104,6 +108,7 @@ export default function RecapPanel({ show, onClose }: Props) {
   };
 
   const handleDelete = async (id: string) => {
+    if (!await ask("Delete this recording?", { title: "Delete recording", kind: "warning" })) return;
     try {
       await invoke("delete_recording", { id });
       if (selected?.id === id) { setSelected(null); stopPlayback(); }

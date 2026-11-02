@@ -2,34 +2,49 @@ use ssh2::{Channel, CheckResult, KnownHostFileKind, KnownHostKeyFormat, Session,
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+
+static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
 
 const CONNECT_TIMEOUT_SECS: u64 = 8;
 const SSH_TIMEOUT_MS: u32 = 15_000;
 const EXEC_TIMEOUT_MS: u32 = 30_000;
 
 fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
-    let addr = format!("{}:{}", host, port)
+    let addresses = (host, port)
         .to_socket_addrs()
-        .map_err(|e| format!("Resolve {}:{}: {}", host, port, e))?
-        .next()
-        .ok_or_else(|| format!("No address for {}:{}", host, port))?;
-    TcpStream::connect_timeout(&addr, Duration::from_secs(CONNECT_TIMEOUT_SECS))
-        .map_err(|e| format!("TCP connect {}:{}: {}", host, port, e))
+        .map_err(|e| format!("Resolve {host}:{port}: {e}"))?;
+    let deadline = Instant::now() + Duration::from_secs(CONNECT_TIMEOUT_SECS);
+    let mut last_error = "No address found".to_string();
+    for address in addresses {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        match TcpStream::connect_timeout(&address, remaining.min(Duration::from_secs(3))) {
+            Ok(tcp) => {
+                let _ = tcp.set_nodelay(true);
+                return Ok(tcp);
+            }
+            Err(e) => last_error = e.to_string(),
+        }
+    }
+    Err(format!("TCP connect {host}:{port}: {last_error}"))
 }
 
 fn known_hosts_path() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME".to_string())?;
-    let dir = std::path::Path::new(&home).join(".weterm");
+    let dir = super::data_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir .weterm: {}", e))?;
     Ok(dir.join("known_hosts"))
 }
 
 pub fn clear_known_hosts() -> Result<(), String> {
+    let _guard = KNOWN_HOSTS_LOCK.lock().map_err(|e| e.to_string())?;
     let path = known_hosts_path()?;
     if path.exists() {
         std::fs::remove_file(&path).map_err(|e| format!("remove known_hosts: {}", e))?;
@@ -40,12 +55,14 @@ pub fn clear_known_hosts() -> Result<(), String> {
 /// Trust-on-first-use host key check. New hosts are recorded in ~/.weterm/known_hosts;
 /// changed keys are rejected to reduce MITM risk.
 fn verify_host_key(session: &Session, host: &str, port: u16) -> Result<(), String> {
+    let _guard = KNOWN_HOSTS_LOCK.lock().map_err(|e| e.to_string())?;
     let mut kh = session
         .known_hosts()
         .map_err(|e| format!("known_hosts: {}", e))?;
     let path = known_hosts_path()?;
     if path.exists() {
-        let _ = kh.read_file(&path, KnownHostFileKind::OpenSSH);
+        kh.read_file(&path, KnownHostFileKind::OpenSSH)
+            .map_err(|e| format!("Read known hosts: {e}"))?;
     }
     let (key, key_type) = session
         .host_key()
@@ -72,10 +89,8 @@ fn verify_host_key(session: &Session, host: &str, port: u16) -> Result<(), Strin
 pub struct ManagedConnection {
     pub session: Session,
     pub channel: Option<Channel>,
-    pub cwd: String,
+    pending_utf8: Vec<u8>,
 }
-
-unsafe impl Send for ManagedConnection {}
 
 impl ManagedConnection {
     pub fn start_shell(&mut self) -> Result<(), String> {
@@ -109,48 +124,38 @@ impl ManagedConnection {
 
     pub fn shell_read(&mut self) -> Result<String, String> {
         let ch = self.channel.as_mut().ok_or("No shell")?;
-        let _ = self.session.set_blocking(false);
+        self.session.set_blocking(false);
         let mut buf = [0u8; 8192];
-        let mut out = String::new();
-        loop {
+        let mut error = None;
+        // Bound each poll so continuous output cannot starve input/other sessions.
+        for _ in 0..32 {
             match ch.read(&mut buf) {
                 Ok(0) => break,
-                Ok(n) => out.push_str(&String::from_utf8_lossy(&buf[..n])),
+                Ok(n) => self.pending_utf8.extend_from_slice(&buf[..n]),
                 Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                Err(_) => break,
+                Err(e) => {
+                    error = Some(e.to_string());
+                    break;
+                }
             }
         }
-        let _ = self.session.set_blocking(true);
-        Ok(out)
-    }
-
-    pub fn execute(&mut self, cmd: &str) -> Result<String, String> {
-        if cmd.starts_with("cd ") {
-            let dir = cmd[3..].trim();
-            let r = self.run_cmd(&format!("cd {} && pwd", dir))?;
-            self.cwd = r.trim().to_string();
-            return Ok(String::new());
+        self.session.set_blocking(true);
+        let output = decode_utf8(&mut self.pending_utf8, ch.eof());
+        if !output.is_empty() {
+            return Ok(output);
         }
-        self.run_cmd(&format!("cd {} && {}", self.cwd, cmd))
-    }
-
-    fn run_cmd(&self, cmd: &str) -> Result<String, String> {
-        let _ = self.session.set_timeout(EXEC_TIMEOUT_MS);
-        let mut ch = self.session.channel_session().map_err(|e| e.to_string())?;
-        ch.exec(cmd).map_err(|e| e.to_string())?;
-        let mut out = String::new();
-        ch.read_to_string(&mut out).map_err(|e| e.to_string())?;
-        ch.wait_close().map_err(|e| e.to_string())?;
-        Ok(out)
-    }
-
-    pub fn close_shell(&mut self) {
-        self.channel.take();
+        if let Some(error) = error {
+            return Err(format!("Read: {error}"));
+        }
+        if ch.eof() {
+            return Err("SSH shell closed. Reconnect this session to continue.".into());
+        }
+        Ok(output)
     }
 }
 
 pub struct SshManager {
-    connections: HashMap<String, ManagedConnection>,
+    connections: HashMap<String, Arc<Mutex<ManagedConnection>>>,
 }
 
 /// Dedicated SSH session purely for SFTP transfers — owns its own TCP connection.
@@ -158,10 +163,10 @@ pub struct SshManager {
 /// connection never block typing or terminal output.
 pub struct SftpSession {
     session: Session,
+    // One persistent subsystem and one operation lock per TCP connection.
+    // libssh2 call-level locks do not protect multi-call protocol operations.
+    sftp: Mutex<Sftp>,
 }
-
-unsafe impl Send for SftpSession {}
-unsafe impl Sync for SftpSession {}
 
 impl SftpSession {
     pub fn connect(
@@ -179,27 +184,56 @@ impl SftpSession {
             .handshake()
             .map_err(|e| format!("SFTP handshake: {}", e))?;
         verify_host_key(&session, host, port)?;
-        if let Some(p) = password {
+        if let Some(k) = key_path {
+            let expanded = super::resolve_tilde(k);
+            session
+                .userauth_pubkey_file(username, None, Path::new(&expanded), password)
+                .map_err(|e| format!("Private key authentication: {e}"))?;
+        } else if let Some(p) = password {
             session
                 .userauth_password(username, p)
-                .map_err(|e| format!("SFTP auth: {}", e))?;
-        } else if let Some(k) = key_path {
-            session
-                .userauth_pubkey_file(username, None, Path::new(k), password)
-                .map_err(|e| format!("SFTP key: {}", e))?;
+                .map_err(|e| format!("Password authentication: {e}"))?;
         } else {
             session
                 .userauth_agent(username)
-                .map_err(|e| format!("SFTP agent: {}", e))?;
+                .map_err(|e| format!("SSH agent: {e}"))?;
         }
         if !session.authenticated() {
             return Err("SFTP auth failed".into());
         }
-        Ok(SftpSession { session })
+        let sftp = session.sftp().map_err(|e| {
+            format!("Cannot start SFTP subsystem: {e}. Check that SFTP is enabled on the server.")
+        })?;
+        Ok(SftpSession {
+            session,
+            sftp: Mutex::new(sftp),
+        })
     }
 
-    pub fn sftp(&self) -> Result<Sftp, String> {
-        self.session.sftp().map_err(|e| format!("SFTP: {}", e))
+    pub fn execute(&self, command: &str) -> Result<String, String> {
+        let _operation = self.sftp.lock().map_err(|e| e.to_string())?;
+        run_command(&self.session, command)
+    }
+
+    fn transfer_sftp(&self, cancel: &AtomicBool) -> Result<MutexGuard<'_, Sftp>, String> {
+        loop {
+            if cancel.load(Ordering::Relaxed) {
+                return Err("Cancelled".into());
+            }
+            match self.sftp.try_lock() {
+                Ok(guard) => return Ok(guard),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    std::thread::sleep(Duration::from_millis(20))
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+    }
+
+    pub fn sftp(&self) -> Result<MutexGuard<'_, Sftp>, String> {
+        self.sftp
+            .lock()
+            .map_err(|e| format!("SFTP session lock: {e}"))
     }
 }
 
@@ -231,31 +265,15 @@ impl TransferManager {
             .ok_or_else(|| "No SFTP session".to_string())
     }
 
-    /// Simple download without progress events — used for drag-out to Finder.
     pub fn download_file_only(
         sess: &SftpSession,
         remote: &str,
         local: &str,
     ) -> Result<u64, String> {
         let sftp = sess.sftp()?;
-        let mut rf = sftp.open(Path::new(remote)).map_err(|e| e.to_string())?;
-        let mut lf = std::fs::File::create(Path::new(local)).map_err(|e| e.to_string())?;
-        let mut buf = [0u8; 262144];
-        let mut written = 0u64;
-        loop {
-            let n = rf.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            lf.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            written += n as u64;
-        }
-        Ok(written)
+        download_one(&sftp, remote, local, &AtomicBool::new(false), |_| {})
     }
 
-    /// Transfer function — session is passed in, no lock held during I/O.
-    /// Progress is throttled to ~4 emits/sec (250ms interval) to avoid overwhelming
-    /// the Tauri IPC event system and the React frontend.
     pub fn download(
         sess: &SftpSession,
         remote: &str,
@@ -264,68 +282,27 @@ impl TransferManager {
         app: &AppHandle,
         cancel: &Arc<AtomicBool>,
     ) -> Result<u64, String> {
-        let sftp = sess.sftp()?;
-        let stat = sftp
-            .stat(Path::new(remote))
-            .map_err(|e| format!("Stat: {}", e))?;
-        let total = stat.size.unwrap_or(0);
-        let mut rf = sftp.open(Path::new(remote)).map_err(|e| e.to_string())?;
-        let mut lf = std::fs::File::create(Path::new(local)).map_err(|e| e.to_string())?;
-        let mut buf = [0u8; 262144]; // 256 KB — fewer I/O calls, fewer progress events
-        let mut written = 0u64;
-        let start = Instant::now();
-        let mut last_emit = Instant::now();
-        let emit_interval = std::time::Duration::from_millis(250);
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                drop(lf);
-                let _ = std::fs::remove_file(Path::new(local));
-                return Err("Cancelled".into());
-            }
-            let n = rf.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            lf.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            written += n as u64;
-            // Throttle: only emit progress every 250ms
-            let now = Instant::now();
-            if now - last_emit >= emit_interval {
-                let elapsed = start.elapsed().as_secs_f64();
-                let speed = if elapsed > 0.0 {
-                    written as f64 / elapsed
-                } else {
-                    0.0
-                };
-                let eta = if speed > 0.0 && total > 0 {
-                    ((total - written) as f64 / speed) as u64
-                } else {
-                    0
-                };
-                let _ = app.emit(
-                    "transfer-progress",
-                    serde_json::json!({
-                        "id": transfer_id, "written": written, "total": total,
-                        "speed": speed as u64, "eta": eta,
-                    }),
-                );
-                last_emit = now;
-            }
+        let sftp = sess.transfer_sftp(cancel)?;
+        if sftp
+            .lstat(Path::new(remote))
+            .map_err(|e| format!("Inspect remote {remote}: {e}"))?
+            .perm
+            .unwrap_or(0)
+            & 0o170000
+            == 0o120000
+        {
+            download_link(&sftp, Path::new(remote), Path::new(local), cancel)?;
+            Progress::new(app, transfer_id, 0).update(0, true);
+            return Ok(0);
         }
-        // Always emit final progress
-        let elapsed = start.elapsed().as_secs_f64();
-        let speed = if elapsed > 0.0 {
-            written as f64 / elapsed
-        } else {
-            0.0
-        };
-        let _ = app.emit(
-            "transfer-progress",
-            serde_json::json!({
-                "id": transfer_id, "written": written, "total": total,
-                "speed": speed as u64, "eta": 0u64,
-            }),
-        );
+        let total = sftp
+            .stat(Path::new(remote))
+            .map_err(|e| e.to_string())?
+            .size
+            .unwrap_or(0);
+        let mut progress = Progress::new(app, transfer_id, total);
+        let written = download_one(&sftp, remote, local, cancel, |n| progress.update(n, false))?;
+        progress.update(written, true);
         Ok(written)
     }
 
@@ -337,73 +314,36 @@ impl TransferManager {
         app: &AppHandle,
         cancel: &Arc<AtomicBool>,
     ) -> Result<u64, String> {
-        let sftp = sess.sftp()?;
-        let total = std::fs::metadata(Path::new(local))
-            .map_err(|e| e.to_string())?
-            .len();
-        let mut lf = std::fs::File::open(Path::new(local)).map_err(|e| e.to_string())?;
-        let mut rf = sftp.create(Path::new(remote)).map_err(|e| e.to_string())?;
-        let mut buf = [0u8; 262144]; // 256 KB
-        let mut written = 0u64;
-        let start = Instant::now();
-        let mut last_emit = Instant::now();
-        let emit_interval = std::time::Duration::from_millis(250);
-        loop {
-            if cancel.load(Ordering::Relaxed) {
-                drop(rf);
-                let _ = sess
-                    .sftp()
-                    .ok()
-                    .and_then(|s| super::sftp_manager::do_delete(&s, remote).ok());
-                return Err("Cancelled".into());
-            }
-            let n = lf.read(&mut buf).map_err(|e| e.to_string())?;
-            if n == 0 {
-                break;
-            }
-            rf.write_all(&buf[..n]).map_err(|e| e.to_string())?;
-            written += n as u64;
-            let now = Instant::now();
-            if now - last_emit >= emit_interval {
-                let elapsed = start.elapsed().as_secs_f64();
-                let speed = if elapsed > 0.0 {
-                    written as f64 / elapsed
-                } else {
-                    0.0
-                };
-                let eta = if speed > 0.0 && total > 0 {
-                    ((total - written) as f64 / speed) as u64
-                } else {
-                    0
-                };
-                let _ = app.emit(
-                    "transfer-progress",
-                    serde_json::json!({
-                        "id": transfer_id, "written": written, "total": total,
-                        "speed": speed as u64, "eta": eta,
-                    }),
-                );
-                last_emit = now;
-            }
+        let sftp = sess.transfer_sftp(cancel)?;
+        if std::fs::symlink_metadata(local)
+            .map_err(|e| format!("Inspect local {local}: {e}"))?
+            .file_type()
+            .is_symlink()
+        {
+            upload_link(&sftp, Path::new(local), Path::new(remote), cancel)?;
+            Progress::new(app, transfer_id, 0).update(0, true);
+            return Ok(0);
         }
-        // Always emit final progress
-        let elapsed = start.elapsed().as_secs_f64();
-        let speed = if elapsed > 0.0 {
-            written as f64 / elapsed
-        } else {
-            0.0
-        };
-        let _ = app.emit(
-            "transfer-progress",
-            serde_json::json!({
-                "id": transfer_id, "written": written, "total": total,
-                "speed": speed as u64, "eta": 0u64,
-            }),
-        );
+        let total = std::fs::metadata(local).map_err(|e| e.to_string())?.len();
+        let mut progress = Progress::new(app, transfer_id, total);
+        let mut reader = std::fs::File::open(local).map_err(|e| e.to_string())?;
+        let written = upload_one_with_mode(
+            &sftp,
+            &mut reader,
+            remote,
+            cancel,
+            Some(
+                std::fs::metadata(local)
+                    .map_err(|e| e.to_string())?
+                    .permissions()
+                    .mode(),
+            ),
+            |n| progress.update(n, false),
+        )?;
+        progress.update(written, true);
         Ok(written)
     }
 
-    /// Download a directory recursively with progress
     pub fn download_dir(
         sess: &SftpSession,
         remote_dir: &str,
@@ -412,99 +352,15 @@ impl TransferManager {
         app: &AppHandle,
         cancel: &Arc<AtomicBool>,
     ) -> Result<u64, String> {
-        // Send initial progress so UI doesn't look frozen during listing
-        let _ = app.emit(
-            "transfer-progress",
-            serde_json::json!({
-                "id": transfer_id, "written": 0u64, "total": 0u64,
-                "speed": 0u64, "eta": 0u64,
-            }),
-        );
-        let sftp = sess.sftp()?;
-        let files = super::sftp_manager::do_list_files_recursive(&sftp, remote_dir)?;
-        let total: u64 = files
-            .iter()
-            .filter(|f| !f.is_dir)
-            .map(|f| f.size as u64)
-            .sum();
-        let mut written = 0u64;
-        let start = Instant::now();
-        let mut last_emit;
-        let emit_interval = std::time::Duration::from_millis(250);
-
-        // Create local root dir
-        std::fs::create_dir_all(local_dir).map_err(|e| e.to_string())?;
-
-        // Emit progress again now that we know total size
-        let _ = app.emit(
-            "transfer-progress",
-            serde_json::json!({
-                "id": transfer_id, "written": 0u64, "total": total,
-                "speed": 0u64, "eta": 0u64,
-            }),
-        );
-        last_emit = Instant::now();
-
-        for f in &files {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled".into());
-            }
-            if f.is_dir {
-                continue;
-            }
-            // Determine relative path
-            let rel = f
-                .path
-                .strip_prefix(remote_dir)
-                .unwrap_or(&f.path)
-                .trim_start_matches('/');
-            let local_path = Path::new(local_dir).join(rel);
-            if let Some(parent) = local_path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            super::sftp_manager::do_download(&sftp, &f.path, local_path.to_str().unwrap_or(""))?;
-            written += f.size as u64;
-            let now = Instant::now();
-            if now - last_emit >= emit_interval {
-                let elapsed = start.elapsed().as_secs_f64();
-                let speed = if elapsed > 0.0 {
-                    written as f64 / elapsed
-                } else {
-                    0.0
-                };
-                let eta = if speed > 0.0 && total > 0 {
-                    ((total - written) as f64 / speed) as u64
-                } else {
-                    0
-                };
-                let _ = app.emit(
-                    "transfer-progress",
-                    serde_json::json!({
-                        "id": transfer_id, "written": written, "total": total,
-                        "speed": speed as u64, "eta": eta,
-                    }),
-                );
-                last_emit = now;
-            }
-        }
-        // Final progress emit
-        let elapsed = start.elapsed().as_secs_f64();
-        let speed = if elapsed > 0.0 {
-            written as f64 / elapsed
-        } else {
-            0.0
-        };
-        let _ = app.emit(
-            "transfer-progress",
-            serde_json::json!({
-                "id": transfer_id, "written": written, "total": total,
-                "speed": speed as u64, "eta": 0u64,
-            }),
-        );
+        let mut progress = Progress::new(app, transfer_id, 0);
+        let written = download_tree(sess, remote_dir, local_dir, cancel, |done, total| {
+            progress.total = total;
+            progress.update(done, false);
+        })?;
+        progress.update(written, true);
         Ok(written)
     }
 
-    /// Upload a directory recursively with progress
     pub fn upload_dir(
         sess: &SftpSession,
         local_dir: &str,
@@ -513,144 +369,356 @@ impl TransferManager {
         app: &AppHandle,
         cancel: &Arc<AtomicBool>,
     ) -> Result<u64, String> {
-        let _ = app.emit(
-            "transfer-progress",
-            serde_json::json!({
-                "id": transfer_id, "written": 0u64, "total": 0u64,
-                "speed": 0u64, "eta": 0u64,
-            }),
-        );
-        let sftp = sess.sftp()?;
-        // For upload we need local file listing
-        let local_files = Self::list_local_recursive(local_dir)?;
-        let total: u64 = local_files
-            .iter()
-            .filter(|f| !f.is_dir)
-            .map(|f| f.size as u64)
-            .sum();
-        let mut written = 0u64;
-        let start = Instant::now();
-        let mut last_emit;
-        let emit_interval = std::time::Duration::from_millis(250);
-
-        sftp.mkdir(Path::new(remote_dir), 0o755)
-            .map_err(|e| e.to_string())?;
-
-        let _ = app.emit(
-            "transfer-progress",
-            serde_json::json!({
-                "id": transfer_id, "written": 0u64, "total": total,
-                "speed": 0u64, "eta": 0u64,
-            }),
-        );
-        last_emit = Instant::now();
-
-        for f in &local_files {
-            if cancel.load(Ordering::Relaxed) {
-                return Err("Cancelled".into());
-            }
-            if f.is_dir {
-                let rel = f
-                    .path
-                    .strip_prefix(local_dir)
-                    .unwrap_or(&f.path)
-                    .trim_start_matches('/');
-                let rp = format!("{}/{}", remote_dir.trim_end_matches('/'), rel);
-                let _ = sftp.mkdir(Path::new(&rp), 0o755);
-                continue;
-            }
-            let rel = f
-                .path
-                .strip_prefix(local_dir)
-                .unwrap_or(&f.path)
-                .trim_start_matches('/');
-            let rp = format!("{}/{}", remote_dir.trim_end_matches('/'), rel);
-            // Ensure remote parent dirs exist
-            if let Some(parent) = Path::new(&rp).parent().and_then(|p| p.to_str()) {
-                let _ = sftp.mkdir(Path::new(parent), 0o755);
-            }
-            super::sftp_manager::do_upload(&sftp, &f.path, &rp)?;
-            written += f.size as u64;
-            let now = Instant::now();
-            if now - last_emit >= emit_interval {
-                let elapsed = start.elapsed().as_secs_f64();
-                let speed = if elapsed > 0.0 {
-                    written as f64 / elapsed
-                } else {
-                    0.0
-                };
-                let eta = if speed > 0.0 && total > 0 {
-                    ((total - written) as f64 / speed) as u64
-                } else {
-                    0
-                };
-                let _ = app.emit(
-                    "transfer-progress",
-                    serde_json::json!({
-                        "id": transfer_id, "written": written, "total": total,
-                        "speed": speed as u64, "eta": eta,
-                    }),
-                );
-                last_emit = now;
-            }
-        }
-        // Final progress emit
-        let elapsed = start.elapsed().as_secs_f64();
-        let speed = if elapsed > 0.0 {
-            written as f64 / elapsed
-        } else {
-            0.0
-        };
-        let _ = app.emit(
-            "transfer-progress",
-            serde_json::json!({
-                "id": transfer_id, "written": written, "total": total,
-                "speed": speed as u64, "eta": 0u64,
-            }),
-        );
+        let mut progress = Progress::new(app, transfer_id, 0);
+        let written = upload_tree(sess, local_dir, remote_dir, cancel, |done, total| {
+            progress.total = total;
+            progress.update(done, false);
+        })?;
+        progress.update(written, true);
         Ok(written)
     }
+}
 
-    fn list_local_recursive(dir: &str) -> Result<Vec<super::sftp_manager::FileEntry>, String> {
-        let mut result = Vec::new();
-        let d = Path::new(dir);
-        if !d.is_dir() {
-            return Err(format!("Not a dir: {}", dir));
-        }
-        for entry in std::fs::read_dir(d).map_err(|e| e.to_string())? {
-            let e = entry.map_err(|e| e.to_string())?;
-            let name = e.file_name().to_string_lossy().to_string();
-            let path = e.path().to_string_lossy().to_string();
-            let meta = e.metadata().map_err(|e| e.to_string())?;
-            let fe = super::sftp_manager::FileEntry {
-                name,
-                path: path.clone(),
-                is_dir: meta.is_dir(),
-                size: meta.len() as i64,
-                permissions: String::new(),
-                modified: String::new(),
-                owner: String::new(),
-                group: String::new(),
-            };
-            if fe.is_dir {
-                result.push(fe);
-                if let Ok(children) = Self::list_local_recursive(&path) {
-                    result.extend(children);
-                }
-            } else {
-                result.push(fe);
-            }
-        }
-        // Sort: dirs first, then files
-        result.sort_by(|a, b| {
-            if a.is_dir != b.is_dir {
-                b.is_dir.cmp(&a.is_dir)
-            } else {
-                a.name.cmp(&b.name)
-            }
-        });
-        Ok(result)
+fn download_one(
+    sftp: &Sftp,
+    remote: &str,
+    local: &str,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64),
+) -> Result<u64, String> {
+    let mut reader = sftp.open(Path::new(remote)).map_err(|e| e.to_string())?;
+    let mut replacement = super::file_ops::LocalReplacement::new(Path::new(local))?;
+    let written =
+        super::file_ops::copy_cancelled(&mut reader, &mut replacement.file, cancel, progress)?;
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
     }
+    if let Some(mode) = reader
+        .stat()
+        .map_err(|e| format!("Read remote file attributes: {e}"))?
+        .perm
+    {
+        replacement
+            .file
+            .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
+            .map_err(|e| format!("Set local file permissions: {e}"))?;
+    }
+    replacement.commit()?;
+    Ok(written)
+}
+
+pub fn upload_one(
+    sftp: &Sftp,
+    reader: &mut impl Read,
+    remote: &str,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64),
+) -> Result<u64, String> {
+    upload_one_with_mode(sftp, reader, remote, cancel, None, progress)
+}
+
+fn upload_one_with_mode(
+    sftp: &Sftp,
+    reader: &mut impl Read,
+    remote: &str,
+    cancel: &AtomicBool,
+    source_mode: Option<u32>,
+    progress: impl FnMut(u64),
+) -> Result<u64, String> {
+    use ssh2::{OpenFlags, OpenType};
+    let destination = Path::new(remote);
+    let temp = destination
+        .parent()
+        .ok_or("No parent")?
+        .join(format!(".weterm-{}.part", super::file_ops::unique_suffix()));
+    let existing = sftp.lstat(destination).ok();
+    if existing
+        .as_ref()
+        .is_some_and(|s| s.perm.unwrap_or(0) & 0o170000 == 0o120000)
+    {
+        return Err("Refusing to replace a symbolic link. Open its target instead.".into());
+    }
+    let mut writer = sftp
+        .open_mode(
+            &temp,
+            OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
+            0o644,
+            OpenType::File,
+        )
+        .map_err(|e| e.to_string())?;
+    let result = (|| {
+        let written = super::file_ops::copy_cancelled(reader, &mut writer, cancel, progress)?;
+        if let Some(mut stat) = existing {
+            if let Some(mode) = source_mode {
+                stat.perm = Some(mode & 0o777);
+            }
+            stat.size = None;
+            stat.uid = None;
+            stat.gid = None;
+            stat.atime = None;
+            stat.mtime = None;
+            writer.setstat(stat).map_err(|e| e.to_string())?;
+        }
+        if let Some(mode) = source_mode {
+            writer
+                .setstat(ssh2::FileStat {
+                    perm: Some(mode & 0o777),
+                    size: None,
+                    uid: None,
+                    gid: None,
+                    atime: None,
+                    mtime: None,
+                })
+                .map_err(|e| format!("Set file permissions: {e}"))?;
+        }
+        writer.close().map_err(|e| e.to_string())?;
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        commit_remote_item(sftp, &temp, destination)?;
+        Ok(written)
+    })();
+    drop(writer);
+    if result.is_err() {
+        let _ = sftp.unlink(&temp);
+    }
+    result
+}
+
+fn commit_remote_item(sftp: &Sftp, temp: &Path, destination: &Path) -> Result<(), String> {
+    use ssh2::RenameFlags;
+    if sftp
+        .rename(
+            temp,
+            destination,
+            Some(RenameFlags::OVERWRITE | RenameFlags::ATOMIC | RenameFlags::NATIVE),
+        )
+        .is_err()
+    {
+        // SFTP v3 servers (including OpenSSH) may reject overwrite flags.
+        // Retain the old file under a recoverable name until the new file is committed.
+        if let Ok(stat) = sftp.lstat(destination) {
+            if !stat.is_file() && stat.perm.unwrap_or(0) & 0o170000 != 0o120000 {
+                return Err("Destination is not a regular file".into());
+            }
+            let backup = destination.parent().ok_or("No parent")?.join(format!(
+                ".weterm-{}.backup",
+                super::file_ops::unique_suffix()
+            ));
+            sftp.rename(destination, &backup, Some(RenameFlags::empty()))
+                .map_err(|e| format!("Preserve original: {e}"))?;
+            if let Err(error) = sftp.rename(temp, destination, Some(RenameFlags::empty())) {
+                return match sftp.rename(&backup, destination, Some(RenameFlags::empty())) {
+                    Ok(()) => Err(format!("Commit failed; original restored: {error}")),
+                    Err(restore) => Err(format!(
+                        "Commit failed: {error}. Original retained at {} (restore: {restore})",
+                        backup.display()
+                    )),
+                };
+            }
+            sftp.unlink(&backup).map_err(|e| {
+                format!(
+                    "File saved; original backup retained at {}: {e}",
+                    backup.display()
+                )
+            })?;
+        } else {
+            sftp.rename(temp, destination, Some(RenameFlags::empty()))
+                .map_err(|e| format!("Commit remote file: {e}"))?;
+        }
+    }
+    Ok(())
+}
+
+fn upload_link(
+    sftp: &Sftp,
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let target =
+        std::fs::read_link(source).map_err(|e| format!("Read link {}: {e}", source.display()))?;
+    let temp = destination
+        .parent()
+        .ok_or("No parent")?
+        .join(format!(".weterm-{}.part", super::file_ops::unique_suffix()));
+    sftp.symlink(&target, &temp).map_err(|e| {
+        format!(
+            "Create remote link {} -> {}: {e}",
+            destination.display(),
+            target.display()
+        )
+    })?;
+    let result = if cancel.load(Ordering::Relaxed) {
+        Err("Cancelled".into())
+    } else {
+        commit_remote_item(sftp, &temp, destination)
+    };
+    if result.is_err() {
+        let _ = sftp.unlink(&temp);
+    }
+    result
+}
+
+fn download_link(
+    sftp: &Sftp,
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let target = sftp
+        .readlink(source)
+        .map_err(|e| format!("Read remote link {}: {e}", source.display()))?;
+    let parent = destination.parent().ok_or("No parent")?;
+    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    let temp = parent.join(format!(".weterm-{}.part", super::file_ops::unique_suffix()));
+    std::os::unix::fs::symlink(&target, &temp)
+        .map_err(|e| format!("Create local link {}: {e}", destination.display()))?;
+    let result = if cancel.load(Ordering::Relaxed) {
+        Err("Cancelled".into())
+    } else {
+        std::fs::rename(&temp, destination)
+            .map_err(|e| format!("Replace local link {}: {e}", destination.display()))
+    };
+    if result.is_err() {
+        let _ = std::fs::remove_file(&temp);
+    }
+    result
+}
+
+fn local_transfer_directory(path: &Path) -> Result<(), String> {
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if !meta.is_dir() {
+            return Err(format!(
+                "Destination is not a real directory: {}",
+                path.display()
+            ));
+        }
+    }
+    std::fs::create_dir_all(path)
+        .map_err(|e| format!("Create local directory {}: {e}", path.display()))
+}
+
+fn list_local_recursive(
+    dir: &Path,
+    cancel: &AtomicBool,
+) -> Result<Vec<(std::path::PathBuf, bool, u64)>, String> {
+    let mut result = Vec::new();
+    for entry in std::fs::read_dir(dir).map_err(|e| format!("List {}: {e}", dir.display()))? {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        let entry = entry.map_err(|e| e.to_string())?;
+        let meta = entry.metadata().map_err(|e| e.to_string())?;
+        if !meta.is_dir() && !meta.is_file() && !meta.file_type().is_symlink() {
+            return Err(format!("Unsupported file type: {}", entry.path().display()));
+        }
+        result.push((
+            entry.path(),
+            meta.is_dir(),
+            if meta.file_type().is_symlink() {
+                0
+            } else {
+                meta.len()
+            },
+        ));
+        if meta.is_dir() {
+            result.extend(list_local_recursive(&entry.path(), cancel)?);
+        }
+    }
+    Ok(result)
+}
+
+struct Progress<'a> {
+    app: &'a AppHandle,
+    id: &'a str,
+    total: u64,
+    start: Instant,
+    last: Instant,
+}
+impl<'a> Progress<'a> {
+    fn new(app: &'a AppHandle, id: &'a str, total: u64) -> Self {
+        let mut p = Self {
+            app,
+            id,
+            total,
+            start: Instant::now(),
+            last: Instant::now(),
+        };
+        p.update(0, true);
+        p
+    }
+    fn update(&mut self, written: u64, force: bool) {
+        if !force && self.last.elapsed() < Duration::from_millis(250) {
+            return;
+        }
+        let speed = written as f64 / self.start.elapsed().as_secs_f64().max(0.001);
+        let eta = if speed > 0.0 {
+            (self.total.saturating_sub(written) as f64 / speed) as u64
+        } else {
+            0
+        };
+        let _ = self.app.emit("transfer-progress", serde_json::json!({"id": self.id, "written": written, "total": self.total, "speed": speed as u64, "eta": eta}));
+        self.last = Instant::now();
+    }
+}
+
+fn run_command(session: &Session, command: &str) -> Result<String, String> {
+    session.set_timeout(EXEC_TIMEOUT_MS);
+    let result = (|| {
+        let mut channel = session.channel_session().map_err(|e| e.to_string())?;
+        channel
+            .handle_extended_data(ssh2::ExtendedData::Merge)
+            .map_err(|e| e.to_string())?;
+        channel.exec(command).map_err(|e| e.to_string())?;
+        let mut output = String::new();
+        channel
+            .read_to_string(&mut output)
+            .map_err(|e| e.to_string())?;
+        channel.wait_close().map_err(|e| e.to_string())?;
+        let status = channel.exit_status().map_err(|e| e.to_string())?;
+        if status != 0 {
+            return Err(format!("Command failed ({status}): {}", output.trim()));
+        }
+        Ok(output)
+    })();
+    session.set_timeout(SSH_TIMEOUT_MS);
+    result
+}
+
+fn decode_utf8(pending: &mut Vec<u8>, eof: bool) -> String {
+    let mut out = String::new();
+    let mut offset = 0;
+    while offset < pending.len() {
+        match std::str::from_utf8(&pending[offset..]) {
+            Ok(text) => {
+                out.push_str(text);
+                offset = pending.len();
+            }
+            Err(error) => {
+                let end = offset + error.valid_up_to();
+                out.push_str(std::str::from_utf8(&pending[offset..end]).expect("valid prefix"));
+                offset = end;
+                if let Some(len) = error.error_len() {
+                    out.push('\u{fffd}');
+                    offset += len;
+                } else if eof {
+                    out.push('\u{fffd}');
+                    offset = pending.len();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    pending.drain(..offset);
+    out
 }
 
 impl SshManager {
@@ -660,15 +728,13 @@ impl SshManager {
         }
     }
 
-    pub fn connect(
-        &mut self,
-        id: &str,
+    pub fn create_connection(
         host: &str,
         port: u16,
         username: &str,
         password: Option<&str>,
         key_path: Option<&str>,
-    ) -> Result<String, String> {
+    ) -> Result<ManagedConnection, String> {
         let tcp = connect_tcp(host, port)?;
         let mut session = Session::new().map_err(|e| e.to_string())?;
         session.set_tcp_stream(tcp);
@@ -677,79 +743,572 @@ impl SshManager {
             .handshake()
             .map_err(|e| format!("Handshake: {}", e))?;
         verify_host_key(&session, host, port)?;
-        if let Some(p) = password {
+        if let Some(k) = key_path {
+            let expanded = super::resolve_tilde(k);
+            session
+                .userauth_pubkey_file(username, None, Path::new(&expanded), password)
+                .map_err(|e| format!("Private key authentication: {e}"))?;
+        } else if let Some(p) = password {
             session
                 .userauth_password(username, p)
-                .map_err(|e| format!("Auth: {}", e))?;
-        } else if let Some(k) = key_path {
-            session
-                .userauth_pubkey_file(username, None, Path::new(k), password)
-                .map_err(|e| format!("Key: {}", e))?;
+                .map_err(|e| format!("Password authentication: {e}"))?;
         } else {
             session
                 .userauth_agent(username)
-                .map_err(|e| format!("Agent: {}", e))?;
+                .map_err(|e| format!("SSH agent: {e}"))?;
         }
         if !session.authenticated() {
             return Err("Auth failed".into());
         }
-        let home = Self::detect_home(&session);
         let mut conn = ManagedConnection {
             session,
             channel: None,
-            cwd: home.clone(),
+            pending_utf8: Vec::new(),
         };
         conn.start_shell()?;
-        self.connections.insert(id.into(), conn);
-        Ok(home)
+        Ok(conn)
     }
 
-    fn detect_home(session: &Session) -> String {
-        if let Ok(mut ch) = session.channel_session() {
-            if ch.exec("echo ~").is_ok() {
-                let mut o = String::new();
-                let _ = ch.read_to_string(&mut o);
-                let _ = ch.wait_close();
-                return o.trim().into();
-            }
-        }
-        "/".into()
+    pub fn add(&mut self, id: &str, conn: ManagedConnection) {
+        self.connections
+            .insert(id.into(), Arc::new(Mutex::new(conn)));
     }
 
     pub fn disconnect(&mut self, id: &str) -> Result<(), String> {
-        if let Some(mut c) = self.connections.remove(id) {
-            c.close_shell();
-        }
+        self.connections.remove(id);
         Ok(())
     }
 
-    pub fn execute(&mut self, id: &str, cmd: &str) -> Result<String, String> {
+    pub fn get(&self, id: &str) -> Result<Arc<Mutex<ManagedConnection>>, String> {
         self.connections
-            .get_mut(id)
-            .ok_or_else(|| "No conn".to_string())?
-            .execute(cmd)
+            .get(id)
+            .cloned()
+            .ok_or_else(|| "SSH session is disconnected".into())
+    }
+}
+
+fn download_tree(
+    sess: &SftpSession,
+    remote_dir: &str,
+    local_dir: &str,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    let sftp = sess.transfer_sftp(cancel)?;
+    if sftp
+        .lstat(Path::new(remote_dir))
+        .map_err(|e| format!("Inspect remote directory {remote_dir}: {e}"))?
+        .perm
+        .unwrap_or(0)
+        & 0o170000
+        == 0o120000
+    {
+        download_link(&sftp, Path::new(remote_dir), Path::new(local_dir), cancel)?;
+        progress(0, 0);
+        return Ok(0);
+    }
+    let files = super::sftp_manager::do_list_files_recursive(&sftp, remote_dir, cancel)?;
+    let total = files
+        .iter()
+        .filter(|f| !f.is_dir)
+        .map(|f| f.size.max(0) as u64)
+        .sum();
+    local_transfer_directory(Path::new(local_dir))?;
+    let mut written = 0;
+    for file in files {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        let rel = super::file_ops::relative_path(Path::new(remote_dir), Path::new(&file.path))?;
+        let destination = Path::new(local_dir).join(rel);
+        if file.is_dir {
+            local_transfer_directory(&destination)?;
+        } else if file.permissions.starts_with('l') {
+            download_link(&sftp, Path::new(&file.path), &destination, cancel)?;
+        } else {
+            written += download_one(
+                &sftp,
+                &file.path,
+                destination.to_str().ok_or("Invalid path")?,
+                cancel,
+                |n| progress(written + n, total),
+            )?;
+        }
+    }
+    progress(written, total);
+    Ok(written)
+}
+
+fn upload_tree(
+    sess: &SftpSession,
+    local_dir: &str,
+    remote_dir: &str,
+    cancel: &AtomicBool,
+    mut progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    let sftp = sess.transfer_sftp(cancel)?;
+    if std::fs::symlink_metadata(local_dir)
+        .map_err(|e| format!("Inspect local directory {local_dir}: {e}"))?
+        .file_type()
+        .is_symlink()
+    {
+        upload_link(&sftp, Path::new(local_dir), Path::new(remote_dir), cancel)?;
+        progress(0, 0);
+        return Ok(0);
+    }
+    let files = list_local_recursive(Path::new(local_dir), cancel)?;
+    let total = files
+        .iter()
+        .filter(|(_, dir, _)| !dir)
+        .map(|(_, _, size)| size)
+        .sum();
+    super::sftp_manager::do_create_dir(&sftp, remote_dir)?;
+    let mut written = 0;
+    for (path, is_dir, _) in files {
+        if cancel.load(Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        let rel = super::file_ops::relative_path(Path::new(local_dir), &path)?;
+        let destination = Path::new(remote_dir).join(rel);
+        let destination = destination.to_str().ok_or("Invalid path")?;
+        if is_dir {
+            super::sftp_manager::do_create_dir(&sftp, destination)?;
+        } else if std::fs::symlink_metadata(&path)
+            .map_err(|e| format!("Inspect {}: {e}", path.display()))?
+            .file_type()
+            .is_symlink()
+        {
+            upload_link(&sftp, &path, Path::new(destination), cancel)?;
+        } else {
+            let mut reader = std::fs::File::open(&path)
+                .map_err(|e| format!("Open local file {}: {e}", path.display()))?;
+            written += upload_one_with_mode(
+                &sftp,
+                &mut reader,
+                destination,
+                cancel,
+                Some(
+                    std::fs::metadata(&path)
+                        .map_err(|e| e.to_string())?
+                        .permissions()
+                        .mode(),
+                ),
+                |n| progress(written + n, total),
+            )
+            .map_err(|e| format!("Upload {} -> {destination}: {e}", path.display()))?;
+        }
+    }
+    progress(written, total);
+    Ok(written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn utf8_survives_every_packet_boundary() {
+        let text = "中文🙂 terminal\r\n";
+        for split in 0..text.len() {
+            let mut pending = text.as_bytes()[..split].to_vec();
+            let first = decode_utf8(&mut pending, false);
+            pending.extend_from_slice(&text.as_bytes()[split..]);
+            assert_eq!(first + &decode_utf8(&mut pending, true), text);
+            assert!(pending.is_empty());
+        }
+    }
+    #[test]
+    fn recursive_listing_keeps_empty_dirs_and_does_not_follow_symlink_loops() {
+        let dir = std::env::temp_dir().join(super::super::file_ops::unique_suffix());
+        std::fs::create_dir_all(dir.join("empty")).unwrap();
+        std::fs::write(dir.join("data"), "abc").unwrap();
+        let token = AtomicBool::new(false);
+        let files = list_local_recursive(&dir, &token).unwrap();
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().any(|(_, is_dir, _)| *is_dir));
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(&dir, dir.join("loop")).unwrap();
+            assert_eq!(list_local_recursive(&dir, &token).unwrap().len(), 3);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[cfg(test)]
+mod integration_tests {
+    use super::*;
+    #[test]
+    #[ignore = "requires isolated loopback SSH"]
+    fn directory_transfer_matrix() {
+        use std::os::unix::fs::PermissionsExt;
+        let port = std::env::var("WETERM_TEST_SSH_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let key = std::env::var("WETERM_TEST_SSH_KEY").unwrap();
+        assert!(std::env::var("WETERM_DATA_DIR").is_ok());
+        let user = std::env::var("USER").unwrap();
+        let first = SftpSession::connect("127.0.0.1", port, &user, None, Some(&key)).unwrap();
+        let second = SftpSession::connect("127.0.0.1", port, &user, None, Some(&key)).unwrap();
+        let root = std::env::temp_dir().join(format!(
+            "weterm-matrix-{}",
+            super::super::file_ops::unique_suffix()
+        ));
+        let src = root.join("source");
+        let remote = root.join("remote");
+        let local = root.join("download");
+        let peer = root.join("peer");
+        std::fs::create_dir_all(src.join("中文 空目录/nested")).unwrap();
+        std::fs::write(src.join("zero"), b"").unwrap();
+        let data = vec![123u8; 3 * 1024 * 1024];
+        std::fs::write(src.join("binary ' file"), &data).unwrap();
+        std::fs::write(src.join(".hidden"), "中文🚀").unwrap();
+        std::fs::create_dir_all(src.join("node_modules/.bin")).unwrap();
+        std::fs::create_dir_all(src.join("node_modules/jsesc/bin")).unwrap();
+        std::fs::write(
+            src.join("node_modules/jsesc/bin/jsesc"),
+            "#!/bin/sh\nexit 0\n",
+        )
+        .unwrap();
+        std::fs::set_permissions(
+            src.join("node_modules/jsesc/bin/jsesc"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink("../jsesc/bin/jsesc", src.join("node_modules/.bin/jsesc"))
+            .unwrap();
+        std::os::unix::fs::symlink(".", src.join("loop")).unwrap();
+        std::os::unix::fs::symlink("missing-target", src.join("broken-link")).unwrap();
+        std::os::unix::fs::symlink("/nonexistent/weterm-test-target", src.join("absolute-link"))
+            .unwrap();
+        std::fs::set_permissions(
+            src.join("node_modules/jsesc/bin/jsesc"),
+            std::fs::Permissions::from_mode(0o755),
+        )
+        .unwrap();
+        let no = AtomicBool::new(false);
+        upload_tree(
+            &first,
+            src.to_str().unwrap(),
+            remote.to_str().unwrap(),
+            &no,
+            |_, _| {},
+        )
+        .unwrap();
+        download_tree(
+            &first,
+            remote.to_str().unwrap(),
+            local.to_str().unwrap(),
+            &no,
+            |_, _| {},
+        )
+        .unwrap();
+        // Same relay engine used for cross-server transfers, with independent SSH connections.
+        upload_tree(
+            &second,
+            local.to_str().unwrap(),
+            peer.to_str().unwrap(),
+            &no,
+            |_, _| {},
+        )
+        .unwrap();
+        for dir in [&remote, &local, &peer] {
+            assert_eq!(
+                std::fs::metadata(dir.join("node_modules/jsesc/bin/jsesc"))
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o755
+            );
+            assert_eq!(
+                std::fs::read_link(dir.join("node_modules/.bin/jsesc")).unwrap(),
+                Path::new("../jsesc/bin/jsesc")
+            );
+            assert_eq!(
+                std::fs::read_link(dir.join("loop")).unwrap(),
+                Path::new(".")
+            );
+            assert_eq!(
+                std::fs::read_link(dir.join("broken-link")).unwrap(),
+                Path::new("missing-target")
+            );
+            assert_eq!(
+                std::fs::read_link(dir.join("absolute-link")).unwrap(),
+                Path::new("/nonexistent/weterm-test-target")
+            );
+            assert_eq!(
+                std::fs::read(dir.join("node_modules/.bin/jsesc")).unwrap(),
+                b"#!/bin/sh\nexit 0\n"
+            );
+            assert!(dir.join("中文 空目录/nested").is_dir());
+            assert_eq!(std::fs::read(dir.join("binary ' file")).unwrap(), data);
+            assert_eq!(std::fs::read(dir.join("zero")).unwrap(), b"");
+            assert_eq!(
+                std::fs::read_to_string(dir.join(".hidden")).unwrap(),
+                "中文🚀"
+            );
+        }
+        // Replacing links must replace the link, never overwrite its target.
+        let source_link = src.join("node_modules/.bin/jsesc");
+        let remote_link = remote.join("node_modules/.bin/jsesc");
+        let local_link = local.join("node_modules/.bin/jsesc");
+        let token = AtomicBool::new(false);
+        {
+            let sf = first.sftp().unwrap();
+            upload_link(&sf, &source_link, &remote_link, &token).unwrap();
+            download_link(&sf, &remote_link, &local_link, &token).unwrap();
+            let cancelled = AtomicBool::new(true);
+            assert!(upload_link(&sf, &src.join("broken-link"), &remote_link, &cancelled).is_err());
+            assert_eq!(
+                std::fs::read_link(&remote_link).unwrap(),
+                Path::new("../jsesc/bin/jsesc")
+            );
+            assert!(download_link(&sf, &remote_link, &local_link, &cancelled).is_err());
+            assert_eq!(
+                std::fs::read_link(&local_link).unwrap(),
+                Path::new("../jsesc/bin/jsesc")
+            );
+        }
+        // Existing directory links cannot redirect a recursive transfer outside its destination.
+        let protected = root.join("protected");
+        std::fs::create_dir(&protected).unwrap();
+        std::fs::create_dir(src.join("blocked-dir")).unwrap();
+        std::fs::write(src.join("blocked-dir/never-write"), b"payload").unwrap();
+        std::os::unix::fs::symlink(&protected, remote.join("blocked-dir")).unwrap();
+        assert!(upload_tree(
+            &first,
+            src.to_str().unwrap(),
+            remote.to_str().unwrap(),
+            &no,
+            |_, _| {}
+        )
+        .is_err());
+        assert!(!protected.join("never-write").exists());
+        std::fs::remove_file(remote.join("blocked-dir")).unwrap();
+        std::fs::create_dir(remote.join("blocked-dir")).unwrap();
+        std::fs::write(remote.join("blocked-dir/never-write"), b"payload").unwrap();
+        std::os::unix::fs::symlink(&protected, local.join("blocked-dir")).unwrap();
+        assert!(download_tree(
+            &first,
+            remote.to_str().unwrap(),
+            local.to_str().unwrap(),
+            &no,
+            |_, _| {}
+        )
+        .is_err());
+        assert!(!protected.join("never-write").exists());
+        let empty = root.join("empty");
+        std::fs::create_dir_all(&empty).unwrap();
+        upload_tree(
+            &first,
+            empty.to_str().unwrap(),
+            root.join("empty-remote").to_str().unwrap(),
+            &no,
+            |_, _| {},
+        )
+        .unwrap();
+        download_tree(
+            &first,
+            root.join("empty-remote").to_str().unwrap(),
+            root.join("empty-local").to_str().unwrap(),
+            &no,
+            |_, _| {},
+        )
+        .unwrap();
+        assert!(root.join("empty-local").is_dir());
+        let denied = root.join("denied");
+        std::fs::create_dir(&denied).unwrap();
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o500)).unwrap();
+        assert!(upload_tree(
+            &first,
+            src.to_str().unwrap(),
+            denied.to_str().unwrap(),
+            &no,
+            |_, _| {}
+        )
+        .is_err());
+        std::fs::set_permissions(&denied, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let cancel = AtomicBool::new(true);
+        let held = first.sftp().unwrap();
+        assert!(first.transfer_sftp(&cancel).is_err()); // cancellation must not wait for busy transfer
+        std::os::unix::fs::symlink(&remote, root.join("linked-directory")).unwrap();
+        let listing =
+            super::super::sftp_manager::do_list_files(&held, root.to_str().unwrap()).unwrap();
+        assert!(listing
+            .iter()
+            .any(|f| f.name == "linked-directory" && f.is_dir));
+        assert!(super::super::sftp_manager::do_list_files(
+            &held,
+            root.join("missing").to_str().unwrap()
+        )
+        .is_err());
+        drop(held);
+        first
+            .session
+            .disconnect(None, "test disconnect", None)
+            .unwrap();
+        assert!(super::super::sftp_manager::do_list_files(
+            &first.sftp().unwrap(),
+            remote.to_str().unwrap()
+        )
+        .is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
-    pub fn shell_write(&mut self, id: &str, data: &str) -> Result<(), String> {
-        let c = self
-            .connections
-            .get_mut(id)
-            .ok_or_else(|| "No conn".to_string())?;
-        c.shell_write(data)
+    #[test]
+    #[ignore = "requires isolated loopback SSH"]
+    fn concurrent_sftp_browse_and_commands() {
+        let port = std::env::var("WETERM_TEST_SSH_PORT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let key = std::env::var("WETERM_TEST_SSH_KEY").unwrap();
+        assert!(std::env::var("WETERM_DATA_DIR").is_ok());
+        let sess = Arc::new(
+            SftpSession::connect(
+                "127.0.0.1",
+                port,
+                &std::env::var("USER").unwrap(),
+                None,
+                Some(&key),
+            )
+            .unwrap(),
+        );
+        let barrier = Arc::new(std::sync::Barrier::new(16));
+        let workers: Vec<_> = (0..16)
+            .map(|worker| {
+                let sess = sess.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    for _ in 0..20 {
+                        if worker % 4 == 0 {
+                            assert_eq!(sess.execute("printf ok").unwrap(), "ok");
+                        } else {
+                            let sftp = sess.sftp().unwrap();
+                            let entries =
+                                super::super::sftp_manager::do_list_files(&sftp, "/private/tmp")
+                                    .unwrap();
+                            assert!(!entries.is_empty());
+                        }
+                    }
+                })
+            })
+            .collect();
+        for worker in workers {
+            worker.join().unwrap();
+        }
     }
 
-    pub fn shell_resize(&mut self, id: &str, cols: u32, rows: u32) -> Result<(), String> {
-        let c = self
-            .connections
-            .get_mut(id)
-            .ok_or_else(|| "No conn".to_string())?;
-        c.resize_pty(cols, rows)
-    }
-
-    pub fn shell_read(&mut self, id: &str) -> Result<String, String> {
-        self.connections
-            .get_mut(id)
-            .ok_or_else(|| "No conn".to_string())?
-            .shell_read()
+    #[test]
+    #[ignore = "requires the isolated loopback SSH fixture documented in tests/README.md"]
+    fn loopback_ssh_sftp_regression() {
+        let port: u16 = std::env::var("WETERM_TEST_SSH_PORT")
+            .expect("test port")
+            .parse()
+            .unwrap();
+        let key = std::env::var("WETERM_TEST_SSH_KEY").expect("test key");
+        let user = std::env::var("USER").unwrap();
+        assert!(
+            std::env::var("WETERM_DATA_DIR").is_ok(),
+            "isolate known hosts"
+        );
+        let root = std::env::temp_dir().join(format!(
+            "weterm-integration-{}",
+            super::super::file_ops::unique_suffix()
+        ));
+        std::fs::create_dir_all(&root).unwrap();
+        let sess = SftpSession::connect("127.0.0.1", port, &user, None, Some(&key)).unwrap();
+        assert_eq!(sess.execute("printf 'connected'").unwrap(), "connected");
+        assert!(sess
+            .execute("printf 'expected error' >&2; exit 7")
+            .unwrap_err()
+            .contains("expected error"));
+        let sftp = sess.sftp().unwrap();
+        let destination = root.join("中文 'remote.txt");
+        let path = destination.to_str().unwrap();
+        std::fs::write(&destination, b"original").unwrap();
+        let bytes = vec![42u8; 2 * 1024 * 1024];
+        let cancelled = AtomicBool::new(false);
+        let result = upload_one(&sftp, &mut &bytes[..], path, &cancelled, |_| {
+            cancelled.store(true, Ordering::Relaxed)
+        });
+        assert!(result.unwrap_err().contains("Cancelled"));
+        assert_eq!(std::fs::read(&destination).unwrap(), b"original");
+        assert_eq!(
+            std::fs::read_dir(&root).unwrap().count(),
+            1,
+            "staging file removed"
+        );
+        let no_cancel = AtomicBool::new(false);
+        assert_eq!(
+            upload_one(&sftp, &mut &bytes[..], path, &no_cancel, |_| {}).unwrap(),
+            bytes.len() as u64
+        );
+        assert_eq!(std::fs::read(&destination).unwrap(), bytes);
+        let local = root.join("download.txt");
+        std::fs::write(&local, b"keep me").unwrap();
+        cancelled.store(false, Ordering::Relaxed);
+        assert!(
+            download_one(&sftp, path, local.to_str().unwrap(), &cancelled, |_| {
+                cancelled.store(true, Ordering::Relaxed)
+            })
+            .is_err()
+        );
+        assert_eq!(std::fs::read(&local).unwrap(), b"keep me");
+        download_one(&sftp, path, local.to_str().unwrap(), &no_cancel, |_| {}).unwrap();
+        assert_eq!(std::fs::read(&local).unwrap(), bytes);
+        let empty = root.join("tree/empty/nested");
+        super::super::sftp_manager::do_create_dir(&sftp, empty.to_str().unwrap()).unwrap();
+        super::super::sftp_manager::do_create_dir(&sftp, empty.to_str().unwrap()).unwrap();
+        let entries = super::super::sftp_manager::do_list_files_recursive(
+            &sftp,
+            root.join("tree").to_str().unwrap(),
+            &no_cancel,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(
+            super::super::sftp_manager::do_rename(&sftp, path, local.to_str().unwrap()).is_err()
+        );
+        assert!(destination.exists());
+        let link = root.join("link");
+        std::os::unix::fs::symlink(&destination, &link).unwrap();
+        assert!(upload_one(
+            &sftp,
+            &mut &b"changed"[..],
+            link.to_str().unwrap(),
+            &no_cancel,
+            |_| {}
+        )
+        .is_err());
+        super::super::sftp_manager::do_delete(&sftp, link.to_str().unwrap()).unwrap();
+        assert!(destination.exists());
+        let mut connection =
+            SshManager::create_connection("127.0.0.1", port, &user, None, Some(&key)).unwrap();
+        connection.resize_pty(100, 30).unwrap();
+        connection
+            .shell_write("printf '\\344\\270\\255\\346\\226\\207\\360\\237\\232\\200\\n'\r")
+            .unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut output = String::new();
+        while Instant::now() < deadline && !output.contains("中文🚀") {
+            output.push_str(&connection.shell_read().unwrap());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(output.contains("中文🚀"), "UTF-8 terminal output: {output}");
+        connection.shell_write("exit\r").unwrap();
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut closed = false;
+        while Instant::now() < deadline {
+            if connection.shell_read().is_err() {
+                closed = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert!(closed, "closed shell must report a disconnect");
+        std::fs::remove_dir_all(root).unwrap();
     }
 }

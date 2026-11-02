@@ -1,7 +1,5 @@
 use serde::Serialize;
 use ssh2::Sftp;
-use std::io::Read;
-use std::io::Write;
 use std::path::Path;
 use std::time::UNIX_EPOCH;
 
@@ -17,10 +15,14 @@ pub struct FileEntry {
     pub group: String,
 }
 
-fn fmt_perm(perm: u32) -> String {
+pub fn fmt_perm(perm: u32) -> String {
     let perm = perm as i32;
     let mut s = String::with_capacity(10);
-    let t = if perm & 0o40000 != 0 { 'd' } else { '-' };
+    let t = match perm & 0o170000 {
+        0o040000 => 'd',
+        0o120000 => 'l',
+        _ => '-',
+    };
     s.push(t);
     s.push(if perm & 0o400 != 0 { 'r' } else { '-' });
     s.push(if perm & 0o200 != 0 { 'w' } else { '-' });
@@ -87,7 +89,7 @@ fn fmt_time(secs: u64) -> String {
 pub fn do_list_files(sftp: &Sftp, path: &str) -> Result<Vec<FileEntry>, String> {
     let entries = sftp
         .readdir(Path::new(path))
-        .map_err(|e| format!("Failed to list directory: {}", e))?;
+        .map_err(|e| format!("Failed to list directory {path}: {}. Check permissions and reconnect if the session has expired.", e))?;
 
     let mut files: Vec<FileEntry> = entries
         .into_iter()
@@ -108,10 +110,19 @@ pub fn do_list_files(sftp: &Sftp, path: &str) -> Result<Vec<FileEntry>, String> 
                 .map(|g| g.to_string())
                 .unwrap_or_else(|| "--".into());
 
+            // Linked directories remain navigable; retain lstat permissions so
+            // recursive transfers/deletion can distinguish links from real folders.
+            let is_dir = if stat.perm.is_none() || perm & 0o170000 == 0o120000 {
+                sftp.stat(&entry_path)
+                    .map(|target| target.is_dir())
+                    .unwrap_or(false)
+            } else {
+                stat.is_dir()
+            };
             FileEntry {
                 name,
                 path: entry_path.to_string_lossy().to_string(),
-                is_dir: stat.is_dir(),
+                is_dir,
                 size: stat.size.unwrap_or(0) as i64,
                 permissions: fmt_perm(perm),
                 modified,
@@ -137,12 +148,26 @@ pub fn do_list_files(sftp: &Sftp, path: &str) -> Result<Vec<FileEntry>, String> 
     Ok(files)
 }
 
-pub fn do_list_files_recursive(sftp: &Sftp, path: &str) -> Result<Vec<FileEntry>, String> {
+pub fn do_list_files_recursive(
+    sftp: &Sftp,
+    path: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<FileEntry>, String> {
     let mut result = Vec::new();
     let entries = sftp
         .readdir(Path::new(path))
-        .map_err(|e| format!("Failed to list directory: {}", e))?;
+        .map_err(|e| format!("Failed to list directory {path}: {}. Check permissions and reconnect if the session has expired.", e))?;
     for (entry_path, stat) in entries {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
+        let is_link = stat.perm.unwrap_or(0) & 0o170000 == 0o120000;
+        if !is_link && !stat.is_dir() && !stat.is_file() {
+            return Err(format!(
+                "Unsupported file type in directory transfer: {}",
+                entry_path.display()
+            ));
+        }
         let name = entry_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -165,17 +190,20 @@ pub fn do_list_files_recursive(sftp: &Sftp, path: &str) -> Result<Vec<FileEntry>
             name,
             path: entry_path.to_string_lossy().to_string(),
             is_dir: stat.is_dir(),
-            size: stat.size.unwrap_or(0) as i64,
+            size: if is_link {
+                0
+            } else {
+                stat.size.unwrap_or(0) as i64
+            },
             permissions: fmt_perm(perm),
             modified,
             owner,
             group,
         };
         if fe.is_dir {
-            if let Ok(children) = do_list_files_recursive(sftp, &fe.path) {
-                result.push(fe);
-                result.extend(children);
-            }
+            let children = do_list_files_recursive(sftp, &fe.path, cancel)?;
+            result.push(fe);
+            result.extend(children);
         } else {
             result.push(fe);
         }
@@ -183,56 +211,10 @@ pub fn do_list_files_recursive(sftp: &Sftp, path: &str) -> Result<Vec<FileEntry>
     Ok(result)
 }
 
-pub fn do_download(sftp: &Sftp, remote_path: &str, local_path: &str) -> Result<(), String> {
-    let mut remote_file = sftp
-        .open(Path::new(remote_path))
-        .map_err(|e| format!("Failed to open remote file: {}", e))?;
-
-    let mut local_file = std::fs::File::create(Path::new(local_path))
-        .map_err(|e| format!("Failed to create local file: {}", e))?;
-
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = remote_file
-            .read(&mut buf)
-            .map_err(|e| format!("Failed to read remote file: {}", e))?;
-        if n == 0 {
-            break;
-        }
-        local_file
-            .write_all(&buf[..n])
-            .map_err(|e| format!("Failed to write local file: {}", e))?;
-    }
-    Ok(())
-}
-
-pub fn do_upload(sftp: &Sftp, local_path: &str, remote_path: &str) -> Result<(), String> {
-    let mut local_file = std::fs::File::open(Path::new(local_path))
-        .map_err(|e| format!("Failed to open local file: {}", e))?;
-
-    let mut remote_file = sftp
-        .create(Path::new(remote_path))
-        .map_err(|e| format!("Failed to create remote file: {}", e))?;
-
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = local_file
-            .read(&mut buf)
-            .map_err(|e| format!("Failed to read local file: {}", e))?;
-        if n == 0 {
-            break;
-        }
-        remote_file
-            .write_all(&buf[..n])
-            .map_err(|e| format!("Failed to write remote file: {}", e))?;
-    }
-    Ok(())
-}
-
 pub fn do_delete(sftp: &Sftp, path: &str) -> Result<(), String> {
     let p = Path::new(path);
     let stat = sftp
-        .stat(p)
+        .lstat(p)
         .map_err(|e| format!("Failed to stat for delete: {}", e))?;
     if stat.is_dir() {
         do_delete_dir(sftp, path)?;
@@ -272,16 +254,22 @@ fn do_delete_dir(sftp: &Sftp, path: &str) -> Result<(), String> {
 pub fn do_create_dir(sftp: &Sftp, path: &str) -> Result<(), String> {
     let p = Path::new(path);
     // Stat first — if it already exists at any level, skip that level
-    if sftp.stat(p).is_ok() {
-        return Ok(());
+    if let Ok(stat) = sftp.lstat(p) {
+        return if stat.is_dir() {
+            Ok(())
+        } else {
+            Err(format!("A file already exists: {path}"))
+        };
     }
     // Recursively create parent directories
     if let Some(parent) = p.parent() {
         let parent_str = parent.to_string_lossy().to_string();
-        if !parent_str.is_empty() && parent_str != "/" && parent_str != "." {
-            if sftp.stat(parent).is_err() {
-                do_create_dir(sftp, &parent_str)?;
-            }
+        if !parent_str.is_empty()
+            && parent_str != "/"
+            && parent_str != "."
+            && sftp.stat(parent).is_err()
+        {
+            do_create_dir(sftp, &parent_str)?;
         }
     }
     sftp.mkdir(p, 0o755)
@@ -289,20 +277,18 @@ pub fn do_create_dir(sftp: &Sftp, path: &str) -> Result<(), String> {
 }
 
 pub fn do_rename(sftp: &Sftp, old_path: &str, new_path: &str) -> Result<(), String> {
-    // Try rename with OVERWRITE flag first (libssh2 >= 1.9.0),
-    // fall back to simple rename without flags for compatibility.
-    use ssh2::RenameFlags;
-    let result = sftp.rename(
+    if old_path == new_path {
+        return Ok(());
+    }
+    if sftp.lstat(Path::new(new_path)).is_ok() {
+        return Err("An item with that name already exists".into());
+    }
+    sftp.rename(
         Path::new(old_path),
         Path::new(new_path),
-        Some(RenameFlags::OVERWRITE),
-    );
-    if result.is_err() {
-        // Fallback: try without flags (older SFTP servers / libssh2 versions)
-        sftp.rename(Path::new(old_path), Path::new(new_path), None)
-            .map_err(|e| format!("Failed to rename: {}", e))?;
-    }
-    Ok(())
+        Some(ssh2::RenameFlags::empty()),
+    )
+    .map_err(|e| format!("Failed to rename: {e}"))
 }
 
 #[cfg(test)]

@@ -14,20 +14,27 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 20
-
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
-
-      - name: Build DMGs
+      - name: Verify tested release artifacts
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
         run: |
-          npm install
-          ./build_release.sh
+          set -euo pipefail
+          version="$(/usr/bin/plutil -extract version raw -o - package.json)"
+          test "$RELEASE_TAG" = "v$version"
+          cd releases
+          shasum -a 256 -c "SHA256SUMS-$version.txt"
+          for arch in aarch64 x86_64; do
+            hdiutil verify "Weterm_${version}_${arch}.dmg"
+          done
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
 
       - name: Publish release
         uses: softprops/action-gh-release@v2
         with:
-          files: releases/*.dmg
+          name: Weterm ${{ env.RELEASE_VERSION }}
+          body_path: releases/NOTES-${{ env.RELEASE_VERSION }}.md
+          fail_on_unmatched_files: true
+          files: |
+            releases/Weterm_${{ env.RELEASE_VERSION }}_aarch64.dmg
+            releases/Weterm_${{ env.RELEASE_VERSION }}_x86_64.dmg
+            releases/SHA256SUMS-${{ env.RELEASE_VERSION }}.txt

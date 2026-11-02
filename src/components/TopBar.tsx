@@ -1,3 +1,4 @@
+import { parseQuickConnection, validateConnection } from "../logic";
 import { useState, useEffect } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Copy, Folder, Info, Mail, Plus, Radio, RotateCw, Settings, X } from "lucide-react";
@@ -11,10 +12,11 @@ interface Props {
   activeId: string | null;
   prefillConn: SavedConnection | null;
   history: SavedConnection[];
-  onConnect: (c: SessionConfig) => void;
+  onConnect: (c: SessionConfig) => Promise<unknown>;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onOpenSettings: () => void;
+  onDismissPrefill: () => void;
   onReconnect?: (id: string) => void;
   onReconnectSaved?: (s: SavedConnection) => void;
   onCloneTab?: (id: string) => void;
@@ -22,7 +24,7 @@ interface Props {
   onMultiExec?: (targets: SessionConfig[], command: string) => Promise<void>;
 }
 
-export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, history, onConnect, onSelect, onClose, onOpenSettings, onReconnect, onReconnectSaved, onCloneTab, onDeleteConnection, onMultiExec }: Props) {
+export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, history, onConnect, onSelect, onClose, onOpenSettings, onDismissPrefill, onReconnect, onReconnectSaved, onCloneTab, onDeleteConnection, onMultiExec }: Props) {
   const [show, setShow] = useState(false);
   const [showMultiExec, setShowMultiExec] = useState(false);
   const [brandMenu, setBrandMenu] = useState(false);
@@ -76,14 +78,16 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
   }, [prefillConn]);
 
   const connect = async () => {
-    if (!host || !user) { setErr("Host and username required"); return; }
+    if (busy) return;
+    const problem = validateConnection(host, user, port, auth, key);
+    if (problem) { setErr(problem); return; }
     setBusy(true); setErr("");
     const id = crypto.randomUUID();
     const cfg: SessionConfig = {
-      id, name: nickname.trim() || `${user}@${host}:${port}`, host, port, username: user,
+      id, name: nickname.trim() || `${user}@${host}:${port}`, host: host.trim(), port, username: user.trim(),
       authType: auth,
-      password: auth === "password" ? pass : undefined,
-      keyPath: auth === "key" ? key : undefined,
+      password: auth !== "agent" ? pass : undefined,
+      keyPath: auth === "key" ? key.trim() : undefined,
     };
     try {
       await onConnect(cfg);
@@ -94,31 +98,23 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
   };
 
   const close = () => {
+    if (busy) return;
     setShow(false);
-    setErr("");
-    setNickname("");
+    setPass(""); setErr("");
+    setNickname(""); onDismissPrefill();
   };
 
   const useQuickConnect = () => {
-    const raw = quick.trim().replace(/^ssh:\/\//, "");
-    const at = raw.lastIndexOf("@");
-    const userPart = at >= 0 ? raw.slice(0, at) : "";
-    const hostPort = at >= 0 ? raw.slice(at + 1) : raw;
-    const colon = hostPort.lastIndexOf(":");
-    const hasPort = colon >= 0 && /^\d+$/.test(hostPort.slice(colon + 1));
-    const hostName = hasPort ? hostPort.slice(0, colon) : hostPort;
-    const portNum = hasPort ? parseInt(hostPort.slice(colon + 1), 10) : 22;
-    if (userPart) setUser(userPart);
-    if (hostName) setHost(hostName);
-    if (portNum > 0) setPort(portNum);
-    if (userPart && hostName) setNickname(`${userPart}@${hostName}`);
-    setErr("");
-    setQuick("");
+    try {
+      const parsed = parseQuickConnection(quick);
+      setUser(parsed.user); setHost(parsed.host); setPort(parsed.port);
+      setNickname(`${parsed.user}@${parsed.host}`); setErr(""); setQuick("");
+    } catch (e) { setErr(String(e)); }
   };
 
   return (
     <div className="topbar">
-      <div className="topbar-brand" onClick={e => { e.stopPropagation(); setBrandMenu(!brandMenu); }}>
+      <div className="topbar-brand" role="button" tabIndex={0} aria-label="Weterm menu" onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setBrandMenu(v => !v); } }} onClick={e => { e.stopPropagation(); setBrandMenu(!brandMenu); }}>
         <img src="/weterm-blink.gif" alt="" style={{width:18,height:18,flexShrink:0}} />
         <span className="topbar-brand-text">Weterm</span>
         <SpringSurface show={brandMenu} className="brand-menu">
@@ -132,16 +128,16 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <Info size={14} /> About Weterm
           </div>
           <div className="brand-menu-sep" />
-          <div className="brand-menu-item muted">Weterm v1.0.0 - Neilos</div>
+          <div className="brand-menu-item muted">Weterm v1.0.2 - Neilos</div>
         </SpringSurface>
       </div>
-      <div className="topbar-tabs">
+      <div className="topbar-tabs" role="tablist" aria-label="SSH sessions">
         {sessions.map(s => (
-          <div key={s.id} className={`topbar-tab ${activeId === s.id ? "active" : ""}`}
+          <div key={s.id} className={`topbar-tab ${activeId === s.id ? "active" : ""}`} role="tab" aria-selected={activeId === s.id} tabIndex={0} onKeyDown={e => { if (e.key === "Enter") onSelect(s.id); }}
             onClick={() => onSelect(s.id)}
             onContextMenu={e => { e.preventDefault(); const p = clampMenuPoint(e.clientX, e.clientY); setTabMenu({ x: p.x, y: p.y, sessionId: s.id }); }}>
             <span className="dot" /><span>#{tabNumbers[s.id] ?? "?"} {s.name}</span>
-            <button className="tab-close" onClick={e => { e.stopPropagation(); onClose(s.id); }}><X size={10} /></button>
+            <button aria-label={`Close ${s.name}`} className="tab-close" onClick={e => { e.stopPropagation(); onClose(s.id); }}><X size={10} /></button>
           </div>
         ))}
       </div>
@@ -153,7 +149,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
           <Radio size={15} />
         </button>
       )}
-      <Modal show={show} onClose={close} maxWidth={420}>
+      <Modal show={show} onClose={busy ? undefined : close} maxWidth={420}>
         <h3>New Connection</h3>
 
         {/* ── Quick connect: user@host:port ── */}
@@ -189,7 +185,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
         <div className="fg"><label>Nickname <span style={{color: "var(--fg3)", fontWeight: 400}}>(optional)</span></label><input value={nickname} onChange={e => setNickname(e.target.value)} placeholder="My Server" /></div>
         <div className="fg"><label>Host</label><input value={host} onChange={e => setHost(e.target.value)} placeholder="example.com" /></div>
         <div className="fr">
-          <div className="fg"><label>Port</label><input type="number" value={port} onChange={e => setPort(Number(e.target.value))} /></div>
+          <div className="fg"><label>Port</label><input type="number" min={1} max={65535} value={port} onChange={e => setPort(Number(e.target.value))} /></div>
           <div className="fg"><label>Username</label><input value={user} onChange={e => setUser(e.target.value)} placeholder="root" /></div>
         </div>
         <div className="fg"><label>Auth</label>
@@ -199,7 +195,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <option value="agent">Agent</option>
           </select>
         </div>
-        {auth === "password" && <div className="fg"><label>Password</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} /></div>}
+        {auth !== "agent" && <div className="fg"><label>{auth === "key" ? "Key passphrase (optional)" : "Password"}</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} /></div>}
         {auth === "key" && <div className="fg"><label>Key Path</label><input value={key} onChange={e => setKey(e.target.value)} placeholder="/path/to/id_rsa" /></div>}
         {err && <div className="error">{err}</div>}
         <button className="btn btn-block" onClick={connect} disabled={busy}>{busy ? "Connecting..." : "Connect"}</button>
@@ -231,7 +227,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <img src="/weterm-blink.gif" alt="" style={{ width: 36, height: 36, borderRadius: 9 }} />
             <h3 style={{ margin: 0 }}>Weterm</h3>
           </div>
-          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version 1.0.0</p>
+          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version 1.0.2</p>
           <p style={{ color: "var(--ac)", fontSize: "var(--fs-md)", margin: "4px 0", fontWeight: 500 }}>Neilos</p>
           <div style={{ height: 1, background: "var(--glass-hairline)", margin: "12px 0" }} />
           <p style={{ color: "var(--fg3)", fontSize: "var(--fs-sm)", margin: "4px 0" }}>© 2025 Benz lau</p>

@@ -1,53 +1,34 @@
-import { useRef, useCallback } from "react";
+import { useEffect, useRef } from "react";
 
-interface Props {
-  direction: "horizontal" | "vertical";
-  onResize: (delta: number) => void;
-}
-
+interface Props { direction: "horizontal" | "vertical"; onResize: (delta: number) => void; }
 export default function ResizeHandle({ direction, onResize }: Props) {
-  const draggingRef = useRef(false);
-  const startRef = useRef(0);
-  const handleRef = useRef<HTMLDivElement>(null);
-  const onResizeRef = useRef(onResize);
-  onResizeRef.current = onResize;
-
-  const onMouseDown = useCallback((e: React.MouseEvent) => {
-    e.preventDefault();
-    e.stopPropagation();
-    draggingRef.current = true;
-    startRef.current = direction === "vertical" ? e.clientX : e.clientY;
-    const cursor = direction === "vertical" ? "col-resize" : "row-resize";
-    document.body.style.cursor = cursor;
-    document.body.style.userSelect = "none";
-    handleRef.current?.classList.add("active");
-
-    const onMouseMove = (ev: MouseEvent) => {
-      if (!draggingRef.current) return;
-      const pos = direction === "vertical" ? ev.clientX : ev.clientY;
-      const delta = pos - startRef.current;
-      startRef.current = pos;
-      onResizeRef.current(delta);
-    };
-
-    const onMouseUp = () => {
-      draggingRef.current = false;
-      document.body.style.cursor = "";
-      document.body.style.userSelect = "";
-      handleRef.current?.classList.remove("active");
-      document.removeEventListener("mousemove", onMouseMove);
-      document.removeEventListener("mouseup", onMouseUp);
-    };
-
-    document.addEventListener("mousemove", onMouseMove);
-    document.addEventListener("mouseup", onMouseUp);
-  }, [direction]);
-
-  return (
-    <div
-      ref={handleRef}
-      className={`resize-handle ${direction}`}
-      onMouseDown={onMouseDown}
-    />
-  );
+  const start = useRef<number | null>(null);
+  const previous = useRef({ cursor: "", userSelect: "" });
+  const end = () => {
+    if (start.current === null) return;
+    start.current = null;
+    Object.assign(document.body.style, previous.current);
+  };
+  useEffect(() => end, []);
+  return <div className={`resize-handle ${direction}`} role="separator" tabIndex={0}
+    aria-orientation={direction} aria-label="Resize panels"
+    onPointerDown={e => {
+      if (e.button !== 0) return;
+      e.preventDefault(); e.currentTarget.setPointerCapture(e.pointerId);
+      start.current = direction === "vertical" ? e.clientX : e.clientY;
+      previous.current = { cursor: document.body.style.cursor, userSelect: document.body.style.userSelect };
+      document.body.style.cursor = direction === "vertical" ? "col-resize" : "row-resize";
+      document.body.style.userSelect = "none";
+    }}
+    onPointerMove={e => {
+      if (start.current === null) return;
+      const pos = direction === "vertical" ? e.clientX : e.clientY;
+      onResize(pos - start.current); start.current = pos;
+    }}
+    onPointerUp={end} onPointerCancel={end} onLostPointerCapture={end}
+    onKeyDown={e => {
+      const negative = direction === "vertical" ? "ArrowLeft" : "ArrowUp";
+      const positive = direction === "vertical" ? "ArrowRight" : "ArrowDown";
+      if (e.key === negative || e.key === positive) { e.preventDefault(); onResize((e.key === negative ? -1 : 1) * (e.shiftKey ? 40 : 10)); }
+    }} />;
 }

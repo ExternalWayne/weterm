@@ -241,7 +241,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                       </div>
                       <div className="tp-task-path" title={taskPathDesc(mt)}>{taskPathDesc(mt)}</div>
                       <div className="tp-task-row2">
-                        <span className="tp-progress-text">{mt.total > 0 ? `${fmt(mt.written)}/${fmt(mt.total)}` : "—"}</span>
+                        <span className="tp-progress-text">{mt.status === "error" ? mt.error || "Transfer failed" : mt.status === "cancelled" ? "Cancelled" : mt.total > 0 ? `${fmt(mt.written)}/${fmt(mt.total)}` : "Completed"}</span>
                       </div>
                     </div>
                     );

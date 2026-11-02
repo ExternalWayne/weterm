@@ -1,3 +1,4 @@
+mod file_ops;
 mod sftp_manager;
 mod ssh_manager;
 
@@ -9,7 +10,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 use tauri::async_runtime;
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
@@ -66,77 +67,80 @@ fn keychain_service() -> &'static str {
     "com.weterm.ssh"
 }
 
-fn save_to_keychain(username: &str, host: &str, password: &str) -> Result<(), String> {
-    let account = format!("{}@{}", username, host);
-    // Delete existing entry first, then add
-    let _ = Command::new("security")
-        .args([
-            "delete-generic-password",
-            "-a",
-            &account,
-            "-s",
-            keychain_service(),
-        ])
-        .output();
-    let out = Command::new("security")
-        .args([
-            "add-generic-password",
-            "-a",
-            &account,
-            "-s",
-            keychain_service(),
-            "-w",
-            password,
-            "-U",
-        ])
-        .output()
-        .map_err(|e| format!("keychain: {}", e))?;
-    if !out.status.success() {
-        return Err(format!(
-            "keychain add failed: {}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
-    }
-    Ok(())
+fn keychain_account(username: &str, host: &str, port: u16) -> String {
+    format!("{}@[{}]:{}", username, host, port)
 }
 
-fn get_from_keychain(username: &str, host: &str) -> Result<String, String> {
-    let account = format!("{}@{}", username, host);
-    let out = Command::new("security")
-        .args([
-            "find-generic-password",
-            "-a",
-            &account,
-            "-s",
-            keychain_service(),
-            "-w",
-        ])
-        .output()
-        .map_err(|e| format!("keychain: {}", e))?;
-    if !out.status.success() {
-        return Err("Password not found in keychain".into());
-    }
-    String::from_utf8(out.stdout)
-        .map(|s| s.trim().to_string())
-        .map_err(|e| e.to_string())
+fn save_to_keychain(username: &str, host: &str, port: u16, password: &str) -> Result<(), String> {
+    security_framework::passwords::set_generic_password(
+        keychain_service(),
+        &keychain_account(username, host, port),
+        password.as_bytes(),
+    )
+    .map_err(|e| format!("Keychain save: {e}"))
 }
 
-fn delete_from_keychain(username: &str, host: &str) {
-    let account = format!("{}@{}", username, host);
-    let _ = Command::new("security")
-        .args([
-            "delete-generic-password",
-            "-a",
-            &account,
-            "-s",
-            keychain_service(),
-        ])
-        .output();
+fn get_from_keychain(username: &str, host: &str, port: u16) -> Result<String, String> {
+    use security_framework::passwords::get_generic_password;
+    let account = keychain_account(username, host, port);
+    let bytes = match get_generic_password(keychain_service(), &account) {
+        Ok(bytes) => bytes,
+        Err(error) if error.code() == -25300 => {
+            // Migrate the legacy host-only credential only for the saved endpoint.
+            let saved: Vec<SavedConnection> = connections_path()
+                .ok()
+                .and_then(|p| std::fs::read_to_string(p).ok())
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default();
+            let matching: Vec<_> = saved
+                .iter()
+                .filter(|c| c.host == host && c.username == username)
+                .collect();
+            if matching.len() != 1 || matching[0].port != port {
+                return Err("Password not found in Keychain".into());
+            }
+            let bytes = get_generic_password(keychain_service(), &format!("{username}@{host}"))
+                .map_err(|e| format!("Keychain lookup: {e}"))?;
+            security_framework::passwords::set_generic_password(
+                keychain_service(),
+                &account,
+                &bytes,
+            )
+            .map_err(|e| format!("Keychain migration: {e}"))?;
+            let _ = security_framework::passwords::delete_generic_password(
+                keychain_service(),
+                &format!("{username}@{host}"),
+            );
+            bytes
+        }
+        Err(error) => return Err(format!("Keychain lookup: {error}")),
+    };
+    String::from_utf8(bytes).map_err(|e| e.to_string())
+}
+
+fn delete_from_keychain(username: &str, host: &str, port: u16) -> Result<(), String> {
+    match security_framework::passwords::delete_generic_password(
+        keychain_service(),
+        &keychain_account(username, host, port),
+    ) {
+        Ok(()) => Ok(()),
+        Err(error) if error.code() == -25300 => Ok(()),
+        Err(error) => Err(format!("Keychain delete: {error}")),
+    }
+}
+
+fn data_dir() -> Result<std::path::PathBuf, String> {
+    if let Ok(path) = std::env::var("WETERM_DATA_DIR") {
+        return Ok(path.into());
+    }
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .map_err(|_| "No HOME")?;
+    Ok(std::path::Path::new(&home).join(".weterm"))
 }
 
 fn connections_path() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
-    let dir = std::path::Path::new(&home).join(".weterm");
+    let dir = data_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("connections.json"))
 }
@@ -145,7 +149,7 @@ fn connections_path() -> Result<std::path::PathBuf, String> {
 async fn save_connections(list: Vec<SavedConnection>) -> Result<(), String> {
     let p = connections_path()?;
     let s = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-    std::fs::write(&p, s).map_err(|e| e.to_string())
+    file_ops::atomic_write(&p, s.as_bytes())
 }
 
 #[tauri::command]
@@ -172,18 +176,16 @@ async fn ssh_connect(
 ) -> Result<String, String> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-        // Connect main (terminal) session
-        let home = {
-            let mut mgr = state.connections.lock().map_err(|e| e.to_string())?;
-            mgr.connect(
-                &id,
-                &host,
-                port,
-                &username,
-                password.as_deref(),
-                key_path.as_deref(),
-            )?
-        };
+        if host.trim().is_empty() || username.trim().is_empty() || port == 0 {
+            return Err("Invalid connection details".into());
+        }
+        let connection = SshManager::create_connection(
+            &host,
+            port,
+            &username,
+            password.as_deref(),
+            key_path.as_deref(),
+        )?;
         // Dedicated transfer session and a separate quick SFTP session so
         // long transfers never block terminal or file browsing.
         let sftp_sess = match SftpSession::connect(
@@ -217,7 +219,7 @@ async fn ssh_connect(
                     .lock()
                     .map_err(|e| e.to_string())?
                     .disconnect(&id);
-                let _ = state
+                state
                     .transfers
                     .lock()
                     .map_err(|e| e.to_string())?
@@ -225,6 +227,13 @@ async fn ssh_connect(
                 return Err(e);
             }
         };
+        // Shell banners and chrooted SFTP roots can differ from `echo ~`.
+        let home = quick_sess
+            .sftp()?
+            .realpath(std::path::Path::new("."))
+            .map_err(|e| format!("Cannot resolve SFTP home directory: {e}"))?
+            .to_string_lossy()
+            .into_owned();
         state
             .transfers
             .lock()
@@ -235,6 +244,11 @@ async fn ssh_connect(
             .lock()
             .map_err(|e| e.to_string())?
             .add(&id, quick_sess);
+        state
+            .connections
+            .lock()
+            .map_err(|e| e.to_string())?
+            .add(&id, connection);
         Ok(home)
     })
     .await
@@ -301,8 +315,8 @@ async fn ssh_execute(
 ) -> Result<String, String> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-        let mut mgr = state.connections.lock().map_err(|e| e.to_string())?;
-        mgr.execute(&id, &command)
+        let sess = state.quick.lock().map_err(|e| e.to_string())?.get(&id)?;
+        sess.execute(&command)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -316,8 +330,13 @@ async fn ssh_terminal_write(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-        let mut mgr = state.connections.lock().map_err(|e| e.to_string())?;
-        mgr.shell_write(&id, &data)
+        let conn = state
+            .connections
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&id)?;
+        let result = conn.lock().map_err(|e| e.to_string())?.shell_write(&data);
+        result
     })
     .await
     .map_err(|e| e.to_string())?
@@ -327,8 +346,13 @@ async fn ssh_terminal_write(
 async fn ssh_terminal_read(state: State<'_, Arc<AppState>>, id: String) -> Result<String, String> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-        let mut mgr = state.connections.lock().map_err(|e| e.to_string())?;
-        mgr.shell_read(&id)
+        let conn = state
+            .connections
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&id)?;
+        let result = conn.lock().map_err(|e| e.to_string())?.shell_read();
+        result
     })
     .await
     .map_err(|e| e.to_string())?
@@ -343,8 +367,16 @@ async fn ssh_terminal_resize(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-        let mut mgr = state.connections.lock().map_err(|e| e.to_string())?;
-        mgr.shell_resize(&id, cols, rows)
+        let conn = state
+            .connections
+            .lock()
+            .map_err(|e| e.to_string())?
+            .get(&id)?;
+        let result = conn
+            .lock()
+            .map_err(|e| e.to_string())?
+            .resize_pty(cols, rows);
+        result
     })
     .await
     .map_err(|e| e.to_string())?
@@ -373,10 +405,14 @@ async fn sftp_list_files(
 /// Expand ~ and ~/ in paths. Returns the resolved path with HOME substituted.
 fn resolve_tilde(path: &str) -> String {
     if path.starts_with("~/") {
-        let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
+        let home = std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".into());
         home + &path[1..]
     } else if path == "~" {
-        std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into())
+        std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .unwrap_or_else(|_| ".".into())
     } else {
         path.to_string()
     }
@@ -402,7 +438,6 @@ async fn sftp_download(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     // Create cancel token before spawning thread (so frontend can cancel immediately)
-    let token = ensure_cancel_token(&state.cancel_tokens, &transfer_id)?;
     let local_expanded = expand_local(&local_path)?;
     let sess = {
         let mgr = state.transfers.lock().map_err(|e| e.to_string())?;
@@ -419,6 +454,8 @@ async fn sftp_download(
         .insert(transfer_id.clone(), id.clone());
     let ts_sessions = Arc::clone(&state.transfer_sessions);
 
+    let token = ensure_cancel_token(&state.cancel_tokens, &transfer_id)?;
+    let token_state = state.clone();
     std::thread::spawn(move || {
         // Wait for queue slot inside the background thread (non-blocking for Tauri)
         let _guard = match wait_for_slot(&active, &token) {
@@ -431,6 +468,7 @@ async fn sftp_download(
                     }),
                 );
                 let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
+                let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
                 return;
             }
         };
@@ -450,6 +488,7 @@ async fn sftp_download(
             }),
         );
         let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
+        let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
     });
 
     Ok(())
@@ -466,7 +505,6 @@ async fn sftp_upload(
     transfer_id: String,
 ) -> Result<(), String> {
     let state = state.inner().clone();
-    let token = ensure_cancel_token(&state.cancel_tokens, &transfer_id)?;
     let local_expanded = expand_local(&local_path)?;
     let sess = {
         let mgr = state.transfers.lock().map_err(|e| e.to_string())?;
@@ -483,6 +521,8 @@ async fn sftp_upload(
         .insert(transfer_id.clone(), id.clone());
     let ts_sessions = Arc::clone(&state.transfer_sessions);
 
+    let token = ensure_cancel_token(&state.cancel_tokens, &transfer_id)?;
+    let token_state = state.clone();
     std::thread::spawn(move || {
         let _guard = match wait_for_slot(&active, &token) {
             Ok(g) => g,
@@ -494,6 +534,7 @@ async fn sftp_upload(
                     }),
                 );
                 let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
+                let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
                 return;
             }
         };
@@ -513,6 +554,7 @@ async fn sftp_upload(
             }),
         );
         let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
+        let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
     });
 
     Ok(())
@@ -529,7 +571,6 @@ async fn sftp_download_dir(
     transfer_id: String,
 ) -> Result<(), String> {
     let state = state.inner().clone();
-    let token = ensure_cancel_token(&state.cancel_tokens, &transfer_id)?;
     let lp = expand_local(&local_path)?;
     let sess = {
         let mgr = state.transfers.lock().map_err(|e| e.to_string())?;
@@ -544,6 +585,8 @@ async fn sftp_download_dir(
         .map_err(|e| e.to_string())?
         .insert(transfer_id.clone(), id.clone());
     let ts_sessions = Arc::clone(&state.transfer_sessions);
+    let token = ensure_cancel_token(&state.cancel_tokens, &transfer_id)?;
+    let token_state = state.clone();
     std::thread::spawn(move || {
         let _guard = match wait_for_slot(&active, &token) {
             Ok(g) => g,
@@ -555,6 +598,7 @@ async fn sftp_download_dir(
                     }),
                 );
                 let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
+                let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
                 return;
             }
         };
@@ -573,6 +617,7 @@ async fn sftp_download_dir(
             }),
         );
         let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
+        let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
     });
     Ok(())
 }
@@ -588,7 +633,6 @@ async fn sftp_upload_dir(
     transfer_id: String,
 ) -> Result<(), String> {
     let state = state.inner().clone();
-    let token = ensure_cancel_token(&state.cancel_tokens, &transfer_id)?;
     let lp = expand_local(&local_path)?;
     let sess = {
         let mgr = state.transfers.lock().map_err(|e| e.to_string())?;
@@ -603,6 +647,8 @@ async fn sftp_upload_dir(
         .map_err(|e| e.to_string())?
         .insert(transfer_id.clone(), id.clone());
     let ts_sessions = Arc::clone(&state.transfer_sessions);
+    let token = ensure_cancel_token(&state.cancel_tokens, &transfer_id)?;
+    let token_state = state.clone();
     std::thread::spawn(move || {
         let _guard = match wait_for_slot(&active, &token) {
             Ok(g) => g,
@@ -614,6 +660,7 @@ async fn sftp_upload_dir(
                     }),
                 );
                 let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
+                let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
                 return;
             }
         };
@@ -632,6 +679,7 @@ async fn sftp_upload_dir(
             }),
         );
         let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
+        let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
     });
     Ok(())
 }
@@ -648,8 +696,8 @@ impl Drop for TransferGuard {
     }
 }
 
-/// Wait for a transfer slot (max 1 concurrent). Safe to call from any thread.
-/// Polls every 500ms. Returns a guard that decrements the count on drop.
+/// Wait for a transfer slot (max 2 concurrent). Safe to call from any thread.
+/// Polls every 250ms. Returns a guard that decrements the count on drop.
 fn wait_for_slot(
     active: &Arc<Mutex<usize>>,
     token: &Arc<AtomicBool>,
@@ -706,60 +754,54 @@ async fn cancel_transfer(
     .map_err(|e| e.to_string())?
 }
 
-/// Returns accurate CPU% using kern.cp_times delta between calls.
-/// First call returns 0 (no baseline); subsequent calls return actual usage.
+/// macOS CPU ticks come from Mach host_statistics; kern.cp_times is a BSD-only sysctl.
 fn get_cpu_percent() -> f64 {
-    fn tracker() -> &'static Mutex<(Vec<u64>, Instant)> {
-        static TRACKER: OnceLock<Mutex<(Vec<u64>, Instant)>> = OnceLock::new();
-        TRACKER.get_or_init(|| Mutex::new((Vec::new(), Instant::now())))
+    unsafe extern "C" {
+        fn mach_port_deallocate(
+            task: libc::mach_port_t,
+            name: libc::mach_port_t,
+        ) -> libc::kern_return_t;
     }
-
-    let out = Command::new("sysctl")
-        .args(["-n", "kern.cp_times"])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .unwrap_or_default();
-    let ticks: Vec<u64> = out
-        .split_whitespace()
-        .filter_map(|s| s.parse().ok())
-        .collect();
-
-    // Expected: 4 values per core (USER, NICE, SYS, IDLE). Skip if malformed.
-    if ticks.is_empty() || ticks.len() % 4 != 0 {
+    static PREVIOUS: OnceLock<Mutex<Option<[u32; 4]>>> = OnceLock::new();
+    let mut info = libc::host_cpu_load_info { cpu_ticks: [0; 4] };
+    let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
+    // SAFETY: info is a four-word HOST_CPU_LOAD_INFO buffer and count matches its size.
+    #[allow(deprecated)]
+    let result = unsafe {
+        let host = libc::mach_host_self();
+        let status = libc::host_statistics(
+            host,
+            libc::HOST_CPU_LOAD_INFO,
+            &mut info as *mut _ as *mut i32,
+            &mut count,
+        );
+        mach_port_deallocate(libc::mach_task_self(), host);
+        status
+    };
+    if result != 0 {
         return 0.0;
     }
-
-    let now = Instant::now();
-    let mut last = tracker().lock().unwrap();
-
-    let pct = if !last.0.is_empty() && last.0.len() == ticks.len() {
-        let elapsed = now.duration_since(last.1).as_secs_f64();
-        if elapsed > 0.0 {
-            let mut total_delta = 0u64;
-            let mut idle_delta = 0u64;
-            for (i, &v) in ticks.iter().enumerate() {
-                let delta = v.saturating_sub(last.0[i]);
-                total_delta += delta;
-                if i % 4 == 3 {
-                    idle_delta += delta;
-                } // CP_IDLE is every 4th value
-            }
-            if total_delta > 0 {
-                100.0 * (1.0 - idle_delta as f64 / total_delta as f64)
-            } else {
-                0.0
-            }
-        } else {
-            0.0
-        }
-    } else {
-        0.0
+    let Ok(mut previous) = PREVIOUS.get_or_init(|| Mutex::new(None)).lock() else {
+        return 0.0;
     };
-
-    last.0 = ticks;
-    last.1 = now;
-    pct
+    let percent = previous
+        .map(|old| {
+            let delta: Vec<u64> = info
+                .cpu_ticks
+                .iter()
+                .zip(old)
+                .map(|(new, old)| new.wrapping_sub(old) as u64)
+                .collect();
+            let total: u64 = delta.iter().sum();
+            if total == 0 {
+                0.0
+            } else {
+                100.0 * (total - delta[libc::CPU_STATE_IDLE as usize]) as f64 / total as f64
+            }
+        })
+        .unwrap_or(0.0);
+    *previous = Some(info.cpu_ticks);
+    percent
 }
 
 #[tauri::command]
@@ -768,7 +810,7 @@ async fn get_system_info() -> Result<String, String> {
         let cpu = format!("{:.1}", get_cpu_percent());
         let mem = Command::new("sh")
             .arg("-c")
-            .arg("vm_stat 2>/dev/null | awk '/Pages active/ {a=int($NF)} /Pages wired down/ {w=int($NF)} END {printf \"%.1f\", (a+w)*4096/1073741824}'")
+            .arg("vm_stat 2>/dev/null | awk 'NR==1 {gsub(/[^0-9]/,\"\",$8); p=$8} /Pages active/ {a=int($NF)} /Pages wired down/ {w=int($NF)} END {printf \"%.1f\", (a+w)*p/1073741824}'")
             .output().ok()
             .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
             .unwrap_or_else(|| "--".to_string());
@@ -788,7 +830,7 @@ async fn get_system_info() -> Result<String, String> {
 fn get_local_network_bytes() -> (u64, u64) {
     let out = Command::new("sh")
         .arg("-c")
-        .arg("netstat -ibn 2>/dev/null | awk '/^en[0-9]+ /{rx+=$7;tx+=$10} END{printf \"%d %d\",rx,tx}'")
+        .arg("netstat -ibn 2>/dev/null | awk '/^en[0-9]+ / && $3 ~ /^<Link/ {rx+=$7;tx+=$10} END{printf \"%d %d\",rx,tx}'")
         .output().ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
         .unwrap_or_default();
@@ -805,7 +847,7 @@ fn parse_ps_output(raw: &str) -> Vec<ProcessInfo> {
         if line.is_empty() {
             continue;
         }
-        let mut parts = line.splitn(4, ' ');
+        let mut parts = line.split_whitespace();
         let pid: u32 = match parts.next().and_then(|s| s.parse().ok()) {
             Some(v) => v,
             None => continue,
@@ -818,7 +860,7 @@ fn parse_ps_output(raw: &str) -> Vec<ProcessInfo> {
             Some(v) => v,
             None => continue,
         };
-        let name = parts.next().unwrap_or("?").trim().to_string();
+        let name = parts.collect::<Vec<_>>().join(" ");
         procs.push(ProcessInfo {
             pid,
             name,
@@ -837,7 +879,7 @@ fn collect_local_monitor_data(
     let cpu = get_cpu_percent();
     let mem_used = Command::new("sh")
         .arg("-c")
-        .arg("vm_stat 2>/dev/null | awk '/Pages active/ {a=int($NF)} /Pages wired down/ {w=int($NF)} END {printf \"%.1f\", (a+w)*4096/1073741824}'")
+        .arg("vm_stat 2>/dev/null | awk 'NR==1 {gsub(/[^0-9]/,\"\",$8); p=$8} /Pages active/ {a=int($NF)} /Pages wired down/ {w=int($NF)} END {printf \"%.1f\", (a+w)*p/1073741824}'")
         .output().ok()
         .map(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().unwrap_or(0.0))
         .unwrap_or(0.0);
@@ -898,8 +940,7 @@ async fn start_monitor(app: AppHandle) {
     let running_clone = Arc::clone(running);
 
     std::thread::spawn(move || {
-        let mut prev_rx: u64 = 0;
-        let mut prev_tx: u64 = 0;
+        let (mut prev_rx, mut prev_tx) = get_local_network_bytes();
         let mut prev_time = Instant::now();
         // First call: just establish baseline (no valid delta yet)
         let _ = get_local_network_bytes(); // seed network counters
@@ -960,6 +1001,8 @@ fn activity_path(
     host: &str,
     username: &str,
 ) -> Result<std::path::PathBuf, String> {
+    file_ops::validate_name(host)?;
+    file_ops::validate_name(username)?;
     let dir = std::path::PathBuf::from(resolve_tilde(base_path));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(format!("{}@{}.json", username, host)))
@@ -993,7 +1036,7 @@ async fn save_activity_history(
     async_runtime::spawn_blocking(move || {
         let p = activity_path(&base_path, &host, &username)?;
         let s = serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?;
-        std::fs::write(&p, s).map_err(|e| e.to_string())
+        file_ops::atomic_write(&p, s.as_bytes())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1008,10 +1051,10 @@ async fn get_remote_system_info(
 ) -> Result<String, String> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-    let mut mgr = state.connections.lock().map_err(|e| e.to_string())?;
+    let sess = state.quick.lock().map_err(|e| e.to_string())?.get(&id)?;
 
     // Read /proc/stat CPU line (raw ticks: user nice system idle iowait irq softirq steal)
-    let cpu_line = mgr.execute(&id, "head -1 /proc/stat 2>/dev/null || echo ''")?;
+    let cpu_line = sess.execute( "head -1 /proc/stat 2>/dev/null || echo ''")?;
     let ticks: Vec<u64> = cpu_line
         .split_whitespace()
         .skip(1) // skip "cpu"
@@ -1019,7 +1062,7 @@ async fn get_remote_system_info(
         .collect();
 
     // Read memory info: used|total
-    let mem_raw = mgr.execute(&id,
+    let mem_raw = sess.execute(
         "awk '/MemTotal:/{mt=$2} /MemAvailable:/{ma=$2} END{if(mt>0) printf \"%.1f|%.1f\",(mt-ma)/1048576,mt/1048576; else print \"--|--\"}' /proc/meminfo 2>/dev/null || echo '--|--'")?;
     let mem_str = mem_raw.trim().to_string();
 
@@ -1066,10 +1109,10 @@ async fn get_remote_monitor_data(
 ) -> Result<MonitorData, String> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-    let mut mgr = state.connections.lock().map_err(|e| e.to_string())?;
+    let sess = state.quick.lock().map_err(|e| e.to_string())?.get(&id)?;
 
     // CPU: reuse /proc/stat delta logic (same as get_remote_system_info)
-    let cpu_line = mgr.execute(&id, "head -1 /proc/stat 2>/dev/null || echo ''")?;
+    let cpu_line = sess.execute( "head -1 /proc/stat 2>/dev/null || echo ''")?;
     let ticks: Vec<u64> = cpu_line
         .split_whitespace()
         .skip(1)
@@ -1101,7 +1144,7 @@ async fn get_remote_monitor_data(
     };
 
     // Memory: same awk as get_remote_system_info but return f64
-    let mem_raw = mgr.execute(&id,
+    let mem_raw = sess.execute(
         "awk '/MemTotal:/{mt=$2} /MemAvailable:/{ma=$2} END{if(mt>0) printf \"%.1f|%.1f\",(mt-ma)/1048576,mt/1048576; else print \"0|0\"}' /proc/meminfo 2>/dev/null || echo '0|0'")?;
     let mem_parts: Vec<f64> = mem_raw.trim().split('|')
         .filter_map(|s| s.parse().ok()).collect();
@@ -1110,9 +1153,9 @@ async fn get_remote_monitor_data(
     } else { (0.0, 0.0) };
 
     // Network: /proc/net/dev, first active eth/ens/enp/wlan interface
-    let net_raw = mgr.execute(&id,
+    let net_raw = sess.execute(
         "cat /proc/net/dev 2>/dev/null | awk 'NR>2 && $1 ~ /^(eth|ens|enp|wlan)/{gsub(/:/,\"\",$1); print $2,$10; exit}' || echo '0 0'")?;
-    let net_parts: Vec<u64> = net_raw.trim().split_whitespace()
+    let net_parts: Vec<u64> = net_raw.split_whitespace()
         .filter_map(|s| s.parse().ok()).collect();
     let (rx, tx) = if net_parts.len() >= 2 {
         (net_parts[0], net_parts[1])
@@ -1134,7 +1177,7 @@ async fn get_remote_monitor_data(
     };
 
     // Top processes
-    let ps_raw = mgr.execute(&id,
+    let ps_raw = sess.execute(
         "ps -eo pid,pcpu,pmem,comm --sort=-pcpu --no-headers 2>/dev/null | head -10 || echo ''")?;
     let procs = parse_ps_output(&ps_raw);
 
@@ -1270,7 +1313,9 @@ fn default_status_style() -> String {
     "text".into()
 }
 fn default_activity_save_path() -> String {
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).unwrap_or_else(|_| ".".into());
+    let home = std::env::var("HOME")
+        .or_else(|_| std::env::var("USERPROFILE"))
+        .unwrap_or_else(|_| ".".into());
     format!("{}/.weterm/activity", home)
 }
 fn default_monitor_refresh_ms() -> u64 {
@@ -1332,8 +1377,7 @@ impl Default for AppSettings {
 }
 
 fn settings_path() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
-    let dir = std::path::Path::new(&home).join(".weterm");
+    let dir = data_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("settings.json"))
 }
@@ -1352,25 +1396,35 @@ async fn load_settings() -> Result<AppSettings, String> {
 async fn save_settings(settings: AppSettings) -> Result<(), String> {
     let p = settings_path()?;
     let s = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
-    std::fs::write(&p, s).map_err(|e| e.to_string())
+    file_ops::atomic_write(&p, s.as_bytes())
 }
 
 // ── Keychain commands ──
 
 #[tauri::command]
-async fn keychain_save(username: String, host: String, password: String) -> Result<(), String> {
-    save_to_keychain(&username, &host, &password)
+async fn keychain_save(
+    username: String,
+    host: String,
+    port: u16,
+    password: String,
+) -> Result<(), String> {
+    async_runtime::spawn_blocking(move || save_to_keychain(&username, &host, port, &password))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn keychain_get(username: String, host: String) -> Result<String, String> {
-    get_from_keychain(&username, &host)
+async fn keychain_get(username: String, host: String, port: u16) -> Result<String, String> {
+    async_runtime::spawn_blocking(move || get_from_keychain(&username, &host, port))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-async fn keychain_delete(username: String, host: String) -> Result<(), String> {
-    delete_from_keychain(&username, &host);
-    Ok(())
+async fn keychain_delete(username: String, host: String, port: u16) -> Result<(), String> {
+    async_runtime::spawn_blocking(move || delete_from_keychain(&username, &host, port))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1396,7 +1450,14 @@ async fn sftp_read_file(
             .open(std::path::Path::new(&path))
             .map_err(|e| e.to_string())?;
         let mut content = String::new();
-        std::io::Read::read_to_string(&mut f, &mut content).map_err(|e| e.to_string())?;
+        use std::io::Read;
+        let mut limited = (&mut f).take(8 * 1024 * 1024 + 1);
+        limited
+            .read_to_string(&mut content)
+            .map_err(|e| format!("Cannot open as UTF-8 text: {e}"))?;
+        if content.len() > 8 * 1024 * 1024 {
+            return Err("Text editor limit is 8 MiB; download this file instead".into());
+        }
         Ok(content)
     })
     .await
@@ -1414,10 +1475,13 @@ async fn sftp_write_file(
     async_runtime::spawn_blocking(move || {
         let sess = state.quick.lock().map_err(|e| e.to_string())?.get(&id)?;
         let sftp = sess.sftp()?;
-        let mut f = sftp
-            .create(std::path::Path::new(&path))
-            .map_err(|e| e.to_string())?;
-        std::io::Write::write_all(&mut f, content.as_bytes()).map_err(|e| e.to_string())?;
+        ssh_manager::upload_one(
+            &sftp,
+            &mut content.as_bytes(),
+            &path,
+            &AtomicBool::new(false),
+            |_| {},
+        )?;
         Ok(())
     })
     .await
@@ -1486,7 +1550,7 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
         let mut entries = Vec::new();
         for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
             let e = entry.map_err(|e| e.to_string())?;
-            let m = e.metadata().map_err(|e| e.to_string())?;
+            let m = std::fs::symlink_metadata(e.path()).map_err(|e| e.to_string())?;
             let modified = m
                 .modified()
                 .ok()
@@ -1541,12 +1605,8 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
                     )
                 })
                 .unwrap_or_else(|| "--".into());
-            let perm = if m.is_dir() {
-                "drwxr-xr-x"
-            } else {
-                "rw-r--r--"
-            }
-            .to_string();
+            use std::os::unix::fs::MetadataExt;
+            let perm = sftp_manager::fmt_perm(m.mode());
             entries.push(LocalFileEntry {
                 name: e.file_name().to_string_lossy().into(),
                 path: e.path().to_string_lossy().into(),
@@ -1554,8 +1614,8 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
                 size: m.len(),
                 permissions: perm,
                 modified,
-                owner: "--".into(),
-                group: "--".into(),
+                owner: m.uid().to_string(),
+                group: m.gid().to_string(),
             });
         }
         entries.sort_by(|a, b| {
@@ -1577,9 +1637,13 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
 
 #[tauri::command]
 async fn get_home_dir() -> Result<String, String> {
-    async_runtime::spawn_blocking(|| std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME".to_string()))
-        .await
-        .map_err(|e| e.to_string())?
+    async_runtime::spawn_blocking(|| {
+        std::env::var("HOME")
+            .or_else(|_| std::env::var("USERPROFILE"))
+            .map_err(|_| "No HOME".to_string())
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1587,9 +1651,10 @@ async fn local_delete(path: String) -> Result<(), String> {
     async_runtime::spawn_blocking(move || {
         let expanded = resolve_tilde(&path);
         let p = std::path::Path::new(&expanded);
-        if p.is_dir() {
+        let meta = std::fs::symlink_metadata(p).map_err(|e| e.to_string())?;
+        if meta.is_dir() {
             std::fs::remove_dir_all(p).map_err(|e| e.to_string())
-        } else if p.is_file() {
+        } else if meta.is_file() || meta.file_type().is_symlink() {
             std::fs::remove_file(p).map_err(|e| e.to_string())
         } else {
             Err(format!("Not found: {}", expanded))
@@ -1614,6 +1679,12 @@ async fn local_rename(old_path: String, new_path: String) -> Result<(), String> 
     async_runtime::spawn_blocking(move || {
         let old = resolve_tilde(&old_path);
         let new = resolve_tilde(&new_path);
+        if old == new {
+            return Ok(());
+        }
+        if std::fs::symlink_metadata(&new).is_ok() {
+            return Err("An item with that name already exists".into());
+        }
         std::fs::rename(&old, &new).map_err(|e| format!("Failed to rename: {}", e))
     })
     .await
@@ -1624,7 +1695,7 @@ async fn local_rename(old_path: String, new_path: String) -> Result<(), String> 
 async fn local_read_file(path: String) -> Result<String, String> {
     async_runtime::spawn_blocking(move || {
         let expanded = resolve_tilde(&path);
-        std::fs::read_to_string(&expanded).map_err(|e| format!("Read failed: {}", e))
+        file_ops::read_text(std::path::Path::new(&expanded))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1633,10 +1704,7 @@ async fn local_read_file(path: String) -> Result<String, String> {
 // ── Recording (Recap) commands ──
 
 fn recordings_dir() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
-    let dir = std::path::Path::new(&home)
-        .join(".weterm")
-        .join("recordings");
+    let dir = data_dir()?.join("recordings");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -1666,6 +1734,7 @@ async fn save_recording(
     started_at: u64,
     events: Vec<RecordingEvent>,
 ) -> Result<(), String> {
+    file_ops::validate_name(&id)?;
     let dir = recordings_dir()?;
     let meta = RecordingMeta {
         id: id.clone(),
@@ -1676,7 +1745,7 @@ async fn save_recording(
     };
     let json = serde_json::to_string(&meta).map_err(|e| e.to_string())?;
     let path = dir.join(format!("{}.json", id));
-    std::fs::write(&path, json).map_err(|e| e.to_string())
+    file_ops::atomic_write(&path, json.as_bytes())
 }
 
 #[derive(serde::Serialize)]
@@ -1696,7 +1765,7 @@ async fn list_recordings() -> Result<Vec<RecordingSummary>, String> {
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let path = entry.path();
-            if path.extension().map_or(true, |e| e != "json") {
+            if path.extension().is_none_or(|e| e != "json") {
                 continue;
             }
             if let Ok(raw) = std::fs::read_to_string(&path) {
@@ -1714,12 +1783,13 @@ async fn list_recordings() -> Result<Vec<RecordingSummary>, String> {
             }
         }
     }
-    list.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+    list.sort_by_key(|b| std::cmp::Reverse(b.started_at));
     Ok(list)
 }
 
 #[tauri::command]
 async fn load_recording(id: String) -> Result<RecordingMeta, String> {
+    file_ops::validate_name(&id)?;
     let dir = recordings_dir()?;
     let path = dir.join(format!("{}.json", id));
     let raw = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
@@ -1728,6 +1798,7 @@ async fn load_recording(id: String) -> Result<RecordingMeta, String> {
 
 #[tauri::command]
 async fn delete_recording(id: String) -> Result<(), String> {
+    file_ops::validate_name(&id)?;
     let dir = recordings_dir()?;
     let path = dir.join(format!("{}.json", id));
     std::fs::remove_file(&path).map_err(|e| e.to_string())
@@ -1736,8 +1807,7 @@ async fn delete_recording(id: String) -> Result<(), String> {
 // ── Drag-out to Finder support ──
 
 fn cache_dir() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
-    let dir = std::path::Path::new(&home).join(".weterm").join("cache");
+    let dir = data_dir()?.join("cache");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir)
 }
@@ -1756,7 +1826,9 @@ async fn cache_remote_file_for_drag(
             .file_name()
             .map(|n| n.to_string_lossy().to_string())
             .unwrap_or_else(|| "file".to_string());
-        let local = cache_dir()?.join(&fname);
+        let dir = cache_dir()?.join(file_ops::unique_suffix());
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let local = dir.join(&fname);
         let sess = {
             let mgr = state.transfers.lock().map_err(|e| e.to_string())?;
             mgr.get(&id)?
@@ -1798,8 +1870,7 @@ pub struct CustomCommand {
 }
 
 fn custom_commands_path() -> Result<std::path::PathBuf, String> {
-    let home = std::env::var("HOME").or_else(|_| std::env::var("USERPROFILE")).map_err(|_| "No HOME")?;
-    let dir = std::path::Path::new(&home).join(".weterm");
+    let dir = data_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join("custom_commands.json"))
 }
@@ -1823,7 +1894,7 @@ async fn save_custom_commands(commands: Vec<CustomCommand>) -> Result<(), String
     async_runtime::spawn_blocking(move || {
         let p = custom_commands_path()?;
         let s = serde_json::to_string_pretty(&commands).map_err(|e| e.to_string())?;
-        std::fs::write(&p, s).map_err(|e| e.to_string())
+        file_ops::atomic_write(&p, s.as_bytes())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1852,7 +1923,7 @@ async fn list_notepad_files(dir_path: String) -> Result<Vec<NotepadFileInfo>, St
         if let Ok(entries) = std::fs::read_dir(&dir) {
             for entry in entries.flatten() {
                 let path = entry.path();
-                if path.extension().map_or(true, |e| e != "txt") {
+                if path.extension().is_none_or(|e| e != "txt") {
                     continue;
                 }
                 if let Ok(meta) = path.metadata() {
@@ -1932,11 +2003,12 @@ async fn list_notepad_files(dir_path: String) -> Result<Vec<NotepadFileInfo>, St
 async fn load_notepad(dir_path: String, file_name: String) -> Result<String, String> {
     async_runtime::spawn_blocking(move || {
         let dir = resolve_notepad_dir(&dir_path)?;
+        file_ops::validate_name(&file_name)?;
         let p = dir.join(&file_name);
         if !p.exists() {
             return Ok(String::new());
         }
-        std::fs::read_to_string(&p).map_err(|e| e.to_string())
+        file_ops::read_text(&p)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1946,14 +2018,15 @@ async fn load_notepad(dir_path: String, file_name: String) -> Result<String, Str
 async fn save_notepad(dir_path: String, file_name: String, content: String) -> Result<(), String> {
     async_runtime::spawn_blocking(move || {
         let dir = resolve_notepad_dir(&dir_path)?;
+        file_ops::validate_name(&file_name)?;
         let p = dir.join(&file_name);
         // Ensure .txt extension
-        let final_path = if p.extension().map_or(true, |e| e != "txt") {
-            p.with_extension("txt")
+        let final_path = if p.extension().is_none_or(|e| e != "txt") {
+            dir.join(format!("{file_name}.txt"))
         } else {
             p
         };
-        std::fs::write(&final_path, &content).map_err(|e| e.to_string())
+        file_ops::atomic_write(&final_path, content.as_bytes())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1963,6 +2036,7 @@ async fn save_notepad(dir_path: String, file_name: String, content: String) -> R
 async fn delete_notepad_file(dir_path: String, file_name: String) -> Result<(), String> {
     async_runtime::spawn_blocking(move || {
         let dir = resolve_notepad_dir(&dir_path)?;
+        file_ops::validate_name(&file_name)?;
         let p = dir.join(&file_name);
         std::fs::remove_file(&p).map_err(|e| e.to_string())
     })
@@ -1977,7 +2051,7 @@ async fn export_notepad(content: String, path: String) -> Result<(), String> {
         if let Some(parent) = std::path::Path::new(&expanded).parent() {
             std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {}", e))?;
         }
-        std::fs::write(&expanded, &content).map_err(|e| e.to_string())
+        file_ops::atomic_write(std::path::Path::new(&expanded), content.as_bytes())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1985,6 +2059,54 @@ async fn export_notepad(content: String, path: String) -> Result<(), String> {
 
 pub fn run() {
     tauri::Builder::default()
+        .menu(|app| {
+            use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
+            let menu = Menu::default(app)?;
+            // AppKit's predefined Quit invokes terminate: directly, bypassing Tauri's
+            // cancellable ExitRequested event. Route this accelerator through close().
+            #[cfg(target_os = "macos")]
+            {
+                menu.remove_at(0)?;
+                let app_menu = Submenu::with_items(
+                    app,
+                    "Weterm",
+                    true,
+                    &[
+                        &PredefinedMenuItem::about(
+                            app,
+                            None,
+                            Some(AboutMetadata {
+                                name: Some("Weterm".into()),
+                                version: Some(app.package_info().version.to_string()),
+                                ..Default::default()
+                            }),
+                        )?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::services(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &PredefinedMenuItem::hide(app, None)?,
+                        &PredefinedMenuItem::hide_others(app, None)?,
+                        &PredefinedMenuItem::separator(app)?,
+                        &MenuItem::with_id(
+                            app,
+                            "quit-guarded",
+                            "Quit Weterm",
+                            true,
+                            Some("CmdOrCtrl+Q"),
+                        )?,
+                    ],
+                )?;
+                menu.insert(&app_menu, 0)?;
+            }
+            Ok(menu)
+        })
+        .on_menu_event(|app, event| {
+            if event.id().as_ref() == "quit-guarded" {
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.close();
+                }
+            }
+        })
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(AppState {
@@ -2050,6 +2172,15 @@ pub fn run() {
             delete_notepad_file,
             export_notepad,
         ])
-        .run(tauri::generate_context!())
-        .expect("error running Weterm");
+        .build(tauri::generate_context!())
+        .expect("error building Weterm")
+        .run(|app, event| {
+            // Route menu Quit / Cmd+Q through the same unsaved-work guard as window close.
+            if let tauri::RunEvent::ExitRequested { api, .. } = event {
+                if let Some(window) = app.get_webview_window("main") {
+                    api.prevent_exit();
+                    let _ = window.close();
+                }
+            }
+        });
 }

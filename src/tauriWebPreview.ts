@@ -3,6 +3,7 @@
    so this module is a no-op there and only makes `vite dev` previewable. */
 const tauri = (window as any).__TAURI_INTERNALS__;
 if (!tauri) {
+  document.title = "Weterm — UI preview (simulated data)";
   const callbacks = new Map<number, (...args: unknown[]) => void>();
   let callbackId = 0;
 
@@ -128,7 +129,6 @@ if (!tauri) {
         recordings.delete(String(args?.id ?? ""));
         return null;
       case "plugin:event|listen":
-        callbacks.set(args?.handler as number, (() => {}) as (...a: unknown[]) => void);
         return args?.handler ?? 0;
       case "plugin:event|unlisten":
         return null;
@@ -147,7 +147,7 @@ if (!tauri) {
       case "clear_known_hosts":
         return null;
       default:
-        return null;
+        throw new Error(`UI preview does not implement ${cmd}; use the desktop build for this action`);
     }
   };
 

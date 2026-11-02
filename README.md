@@ -1,3 +1,6 @@
+> 1.0.2: [Audit and limitations](AUDIT-1.0.2.md) | [Regression tests](tests/README.md)
+> Releases: [Download Weterm 1.0.2](https://github.com/ExternalWayne/weterm/releases/tag/v1.0.2). Apple Silicon and Intel DMGs also in releases/. Ad-hoc signed; not notarized. No universal DMG in this release.
+
 # Weterm — macOS SSH/SFTP Client
 
 <p align="center">
@@ -10,7 +13,7 @@
 </p>
 
 <p align="center">
-  Version 1.0.0 · Νείλος (Nile) · © 2025 Benz lau · weterm@foxmail.com
+  Version 1.0.2 · Νείλος (Nile) · © 2025 Benz lau · weterm@foxmail.com
 </p>
 
 ---
@@ -53,9 +56,8 @@
 
 | 版本 / Version | 适用芯片 / Architecture | 大小 / Size | 说明 / Notes |
 |---|---|---|---|
-| `weterm_1.0.0_aarch64.dmg` | Apple Silicon (M1/M2/M3/M4) | 6.6 MB | 原生 ARM64 / Native ARM64 |
-| `weterm_1.0.0_x86_64.dmg` | Intel Mac | 6.0 MB | 原生 Intel / Native Intel |
-| `weterm_1.0.0_universal.dmg` | 通用 / Universal | 13 MB | 同时支持 Intel 和 Apple Silicon / Supports both Intel & Apple Silicon |
+| `Weterm_1.0.2_aarch64.dmg` | Apple Silicon (M1/M2/M3/M4) | 6.6 MB | 原生 ARM64 / Native ARM64 |
+| `Weterm_1.0.2_x86_64.dmg` | Intel Mac | 6.8 MB | 原生 Intel / Native Intel |
 
 ### 系统要求 / System Requirements
 
@@ -444,9 +446,9 @@ The toolbar wraps automatically when the panel is narrow.
 
 ### 编辑远程文件 / Editing Remote Files
 * 双击远程文本文件在内置编辑器中打开 / Double-click remote text file to open in built-in editor
-* 支持语法高亮的基础代码编辑 / Basic code editing with syntax highlighting
+* 支持语法高亮的基础代码编辑 / Plain UTF-8 text editing (up to 8 MiB)
 * **Save** — 保存并上传到远程服务器 / Save and upload to remote server
-* **Undo** — 撤销更改 / Undo changes
+* **Revert** — 撤销更改 / Undo changes
 * **Close** — 关闭编辑器 / Close editor
 
 ---
@@ -608,5 +610,5 @@ npm run tauri build
 ---
 
 <p align="center">
-  <sub>Weterm v1.0.0 · Νείλος · Built with Tauri v2 + React 19 · © 2025 Benz lau</sub>
+  <sub>Weterm v1.0.2 · Νείλος · Built with Tauri v2 + React 19 · © 2025 Benz lau</sub>
 </p>

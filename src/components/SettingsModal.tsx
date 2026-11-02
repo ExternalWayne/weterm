@@ -1,4 +1,5 @@
-import { useState, useRef, useCallback } from "react";
+import { parseTheme } from "../logic";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Check, ChevronDown, RotateCcw, X } from "lucide-react";
@@ -80,9 +81,9 @@ function FontSelector({ label, value, fonts, onChange }: {
     <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 4, cursor: "default" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span>{label}</span>
-        <span className="font-selector-trigger" onClick={() => setOpen(!open)} title="Click to choose font">
+        <button type="button" className="font-selector-trigger" onClick={() => setOpen(!open)} title="Click to choose font">
           {current} <ChevronDown size={12} style={{ color: "var(--fg3)" }} />
-        </span>
+        </button>
       </div>
       {open && (
         <div className="font-selector-dropdown">
@@ -104,7 +105,7 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
 
   const handleClearKnownHosts = async () => {
     const ok = await ask(
-      "Clear all saved host keys? You will be asked to trust servers again on next connect.",
+      "Clear all saved host keys? New keys will be trusted on the next connection. Only do this after verifying the server keys separately.",
       { title: "Weterm", kind: "warning" },
     );
     if (!ok) return;
@@ -145,6 +146,16 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
     }
     return init;
   });
+  useEffect(() => {
+    if (!show) return;
+    if (settings.customColors) { try { setCustomColors(parseTheme(settings.customColors)); } catch {} }
+    else {
+      const palette: Record<string, string> = {};
+      for (const v of COLOR_VARS) palette[v.key] = getComputedStyle(document.documentElement).getPropertyValue(v.key).trim();
+      setCustomColors(palette);
+    }
+  }, [show, settings.customColors]);
+  useEffect(() => () => { if (resetTimerRef.current) clearTimeout(resetTimerRef.current); }, []);
   const [themeJson, setThemeJson] = useState("");
 
   const updateCustomColor = (key: string, color: string) => {
@@ -164,20 +175,9 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
 
   const applyThemeJson = () => {
     try {
-      const obj = JSON.parse(themeJson) as unknown;
-      if (typeof obj !== "object" || obj === null || Array.isArray(obj)) throw new Error("invalid");
-      const clean: Record<string, string> = {};
-      for (const [k, v] of Object.entries(obj)) {
-        if (k.startsWith("--") && typeof v === "string" && v.trim()) clean[k] = v.trim();
-      }
-      if (Object.keys(clean).length === 0) throw new Error("no css vars");
+      const clean = parseTheme(themeJson);
       setCustomColors(clean);
-      set("customColors", JSON.stringify(clean));
-      set("theme", "custom");
-      for (const [k, v] of Object.entries(clean)) {
-        document.documentElement.style.setProperty(k, v);
-      }
-      document.documentElement.setAttribute("data-theme", "custom");
+      onUpdate({ ...settings, customColors: JSON.stringify(clean), theme: "custom" });
       setThemeJson("");
       showToast("Theme imported and applied", "info");
     } catch {
@@ -220,9 +220,9 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
               <span>Show Notepad panel</span>
             </label>
             <div className="settings-row"><span>Notepad save path</span>
-              <input type="text" className="settings-num" style={{width:200}} value={settings.notepadSavePath} onChange={e => set("notepadSavePath", e.target.value)} /></div>
+              <input type="text" className="settings-num" style={{width:200}} key={settings.notepadSavePath} defaultValue={settings.notepadSavePath} onBlur={e => { if (e.target.value.trim()) set("notepadSavePath", e.target.value.trim()); else e.target.value = settings.notepadSavePath; } } /></div>
             <div className="settings-row"><span>Record save path</span>
-              <input type="text" className="settings-num" style={{width:200}} value={settings.activitySavePath} onChange={e => set("activitySavePath", e.target.value)} /></div>
+              <input type="text" className="settings-num" style={{width:200}} key={settings.activitySavePath} defaultValue={settings.activitySavePath} onBlur={e => { if (e.target.value.trim()) set("activitySavePath", e.target.value.trim()); else e.target.value = settings.activitySavePath; } } /></div>
             <div className="settings-row"><span>Max saved entries</span>
               <input type="number" className="settings-num" min={100} max={100000} step={100} value={settings.maxSavedEntries} onChange={e => set("maxSavedEntries", Math.max(100, Number(e.target.value)))} /></div>
             <div className="settings-row"><span>Display in window</span>

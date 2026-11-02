@@ -1275,8 +1275,8 @@ html.drag-active,
 html.drag-active body {
   overflow: hidden;
 }
-html.drag-active * {
-  overflow: hidden !important;
+html.drag-active .fb-body {
+  overscroll-behavior: none;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -1535,3 +1535,68 @@ html.drag-active * {
   font-size: var(--fs-xs); color: var(--fg3);
   font-variant-numeric: tabular-nums;
 }
+
+/* Desktop refinements: legible hierarchy, stable materials, and visible feedback. */
+:root { --fg3: #94949c; --fs-xs: 11px; --fs-sm: 12px; --fs-md: 13px; --fs-lg: 14px; --fs-xl: 15px; }
+[data-theme="light"] { --fg2: #55555d; --fg3: #666670; --bd: #d2d2d8; }
+body { -webkit-font-smoothing: antialiased; font-optical-sizing: auto; }
+button, input, select, textarea { font: inherit; }
+:where(button, input, select, textarea, [tabindex]):focus-visible { outline: 2px solid var(--ac); outline-offset: 2px; }
+button:disabled { cursor: default; opacity: .45; }
+.topbar { min-height: 44px; }
+.topbar-tab { min-height: 32px; border-radius: 7px; }
+.topbar-tab.active { background: var(--bg2); box-shadow: 0 1px 3px #0002; }
+.topbar-add, .topbar-multiexec { width: 30px; height: 30px; }
+.tab-close { min-width: 22px; min-height: 22px; }
+.sidebar-section-header, .al-header, .tp-header { min-height: 32px; }
+.sidebar, .right-panels { background: color-mix(in srgb, var(--bg2) 92%, transparent); }
+.fb-toolbar { display: flex; gap: 6px; align-items: center; padding: 6px 8px; border-bottom: 1px solid var(--glass-hairline); flex-shrink: 0; }
+.fb-toolbar button { display: grid; place-items: center; width: 26px; height: 26px; flex-shrink: 0; border: 0; border-radius: 5px; background: transparent; color: var(--fg2); }
+.fb-toolbar button:hover { background: var(--fill-hover); color: var(--fg); }
+.fb-filter { display: flex; gap: 5px; align-items: center; flex: 1; min-width: 0; color: var(--fg3); }
+.fb-filter input { min-width: 0; width: 100%; height: 26px; border: 1px solid var(--glass-hairline); border-radius: 5px; background: var(--fill); color: var(--fg); padding: 3px 6px; }
+.fb-error { padding: 10px; color: var(--red); line-height: 1.5; overflow-wrap: anywhere; }
+.fb-loading { color: var(--fg2); padding: 8px 12px; }
+.fb-row { min-height: 30px; }
+.fb-hdr { min-height: 28px; }
+.modal-overlay { z-index: var(--z-modal); backdrop-filter: blur(5px); -webkit-backdrop-filter: blur(5px); }
+.modal { background: color-mix(in srgb, var(--bg2) 97%, transparent); border-radius: 14px; box-shadow: 0 20px 70px #0005, var(--inner-light); }
+.modal h3 { font-size: 17px; letter-spacing: -.025em; font-weight: 600; }
+.fg input, .fg select { min-height: 34px; }
+.cp-history-item { min-height: 36px; }
+.cp-h-detail { min-width: 0; max-width: 48%; overflow: hidden; text-overflow: ellipsis; }
+.settings-close { min-height: 28px; min-width: 28px; }
+.editor-identity { display: flex; min-width: 0; flex-direction: column; gap: 3px; }
+.editor-path { color: var(--fg2); font-size: var(--fs-xs); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.editor-error { margin: 10px; display: flex; gap: 10px; align-items: center; }
+.editor-load { padding: 24px; color: var(--fg2); }
+.editor-text { line-height: 1.6; padding: 16px; }
+.welcome { padding: 28px; overflow-y: auto; }
+.welcome h1 { font-size: 28px; letter-spacing: -.035em; }
+.welcome p { text-align: center; line-height: 1.55; max-width: 340px; }
+.welcome-connect { margin: 20px 0 6px; padding: 9px 18px; font-weight: 600; }
+.welcome-history { align-items: stretch; width: min(100%, 340px); gap: 5px; }
+.welcome-history-title { text-align: left; padding: 6px 8px; }
+.welcome-history-item { padding: 9px 12px; background: var(--fill); border: 1px solid var(--glass-hairline); border-radius: 8px; }
+.welcome-history-item b { color: var(--fg); font-weight: 500; }
+.welcome-history-item small { display: block; color: var(--fg2); font-size: var(--fs-xs); margin-top: 3px; }
+.welcome-history-item .wh-dot { color: var(--fg3); }
+.welcome .welcome-hint { font-size: var(--fs-xs); margin-top: 14px; color: var(--fg3); }
+.tp-task-item.error .tp-progress-text { color: var(--red); white-space: normal; overflow-wrap: anywhere; }
+.term-workspace.grid { grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr)); overflow: auto; }
+.resize-handle:focus-visible { background: var(--ac); outline-offset: 0; }
+@media (max-width: 1000px) { .sidebar { max-width: 28vw; } .right-panels { max-width: 26vw; } .term-pane-host { display: none; } }
+@media (prefers-reduced-transparency: reduce) { .sidebar, .right-panels, .modal { background: var(--bg2); } .modal-overlay { backdrop-filter: none; -webkit-backdrop-filter: none; } }
+
+.fb-location { width: calc(100% - 16px); margin: 6px 8px; min-height: 26px; padding: 4px 6px; border: 1px solid var(--glass-hairline); border-radius: 5px; background: var(--fill); color: var(--fg2); font-family: "SF Mono", Menlo, monospace; font-size: 11px; flex-shrink: 0; }
+.fb-search { display: flex; align-items: center; gap: 6px; margin: 7px 8px; padding: 0 7px; min-height: 28px; border: 1px solid var(--glass-hairline); border-radius: 6px; background: var(--fill); color: var(--fg3); }
+.fb-search input { min-width: 0; width: 100%; border: 0; outline: none; background: transparent; color: var(--fg); font: inherit; font-size: 12px; }
+.fb-search:focus-within { border-color: var(--ac); box-shadow: 0 0 0 1px var(--ac); }
+.fb-search svg { flex-shrink: 0; }
+.fb-search input::placeholder, .fb-filter input::placeholder { color: var(--fg3); }
+@container (max-width: 300px) { .fb-row .fb-p, .fb-hdr .fb-p { display: none; } }
+.welcome-history-item { height: auto; min-height: 46px; }
+.welcome-history-item > span:last-child { min-width: 0; overflow-wrap: anywhere; }
+@media (max-width: 850px) { .bb-item { gap: 3px; } .bb-left { gap: 8px; } .welcome { padding: 16px; } .welcome h1 { font-size: 24px; } .welcome-connect { margin: 12px 0 4px; } }
+.right-panels .activity-log, .right-panels .task-panel { width: 100% !important; min-width: 0 !important; }
+@media (max-height: 600px) { .right-panels > div:first-child { flex-basis: 130px !important; } }
