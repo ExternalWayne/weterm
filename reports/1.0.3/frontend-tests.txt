@@ -1,0 +1,20 @@
+
+> weterm@1.0.3 test
+> node --test tests/*.test.mjs
+
+✔ quick connect parses host, port and bracketed IPv6 (0.757ms)
+✔ quick connect rejects malformed ports and IPv6 (0.141709ms)
+✔ connection validation covers port and missing keys (0.114416ms)
+✔ copy names preserve dotfiles, extensions, directory names and reservations (0.058208ms)
+✔ parent selection prevents duplicate destructive child operations (0.100167ms)
+✔ shell quoting treats command substitutions as literal paths (0.040167ms)
+✔ file names reject path traversal and controls while allowing Unicode (0.071ms)
+✔ theme import only accepts supported color variables (0.1175ms)
+ℹ tests 8
+ℹ suites 0
+ℹ pass 8
+ℹ fail 0
+ℹ cancelled 0
+ℹ skipped 0
+ℹ todo 0
+ℹ duration_ms 76.922917

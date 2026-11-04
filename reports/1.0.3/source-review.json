@@ -1,0 +1,235 @@
+{
+  "version": "1.0.3",
+  "files": [
+    {
+      "path": "src/App.css",
+      "sha256": "5544c02b3b8cb207a74178ccb86e172bddca2031c48c5f3d50df7c408bd2d11f",
+      "lines": 1635
+    },
+    {
+      "path": "src/App.tsx",
+      "sha256": "60aed62e82339b4605f151365a84d3b27178b1048e980ffb0fbab776e8f75dc4",
+      "lines": 2296
+    },
+    {
+      "path": "src/components/ActivityLog.tsx",
+      "sha256": "c8d481ac637ba7e364d4bd75789f499fd10c4f94cec6cda6bd8190fb5b3fd60f",
+      "lines": 155
+    },
+    {
+      "path": "src/components/BottomBar.tsx",
+      "sha256": "30a268764e67de2b44034422ec546879b2208d20fe47e0dbd965235eb98eedbf",
+      "lines": 121
+    },
+    {
+      "path": "src/components/ConfirmReplaceModal.tsx",
+      "sha256": "917917d10efdc5e3348fbdfda3ebe019ebdc98ca7ee45a05383e126f76df7aa1",
+      "lines": 28
+    },
+    {
+      "path": "src/components/ConnectionPickerModal.tsx",
+      "sha256": "02fbd72b106adff20437e6b0fc0e8c67c826b4677a269eece975cf666c6ed918",
+      "lines": 410
+    },
+    {
+      "path": "src/components/FileBrowser.tsx",
+      "sha256": "d5931811d564035d8fc8f01933fa7bdeaf5fba70d0fa279e9df558e9f084d040",
+      "lines": 680
+    },
+    {
+      "path": "src/components/FileEditor.tsx",
+      "sha256": "474f6c05942df8a066da50210238f0d028e9b6ea6c2ced1ce016c057c8574e81",
+      "lines": 68
+    },
+    {
+      "path": "src/components/MultiExecPanel.tsx",
+      "sha256": "e5e110979eaad70756b27654d4ba73922aacba46fbfbc5018b17d6783f3530bc",
+      "lines": 106
+    },
+    {
+      "path": "src/components/NamePromptModal.tsx",
+      "sha256": "abc71409808afaffb2517c232e056a60249a8f0f9db83ee7a073016ee048904d",
+      "lines": 84
+    },
+    {
+      "path": "src/components/Notepad.tsx",
+      "sha256": "a3743bb80d3e2fea121a396e20050d3d39037c476375c4b2df2ad7c33f961139",
+      "lines": 262
+    },
+    {
+      "path": "src/components/RecapPanel.tsx",
+      "sha256": "9016e16565d98fa01ba2b4664ea78bfd752d79d93dbbf10c33276ae7cf1179bd",
+      "lines": 189
+    },
+    {
+      "path": "src/components/ResizeHandle.tsx",
+      "sha256": "09b4df26fe2a27d257dcaa8654654c465e62b87a7bd5040da994f2dade3b514c",
+      "lines": 34
+    },
+    {
+      "path": "src/components/SettingsModal.tsx",
+      "sha256": "2d7a05b9d728dcba2fc7ac44fdbc68ceb39fadb43e673293949aa3b835219b61",
+      "lines": 394
+    },
+    {
+      "path": "src/components/SshTerminal.tsx",
+      "sha256": "22cccf88f134c453e2605364ccdec0d9a9403ab899c2dcdccbd4d3c4fd806e97",
+      "lines": 174
+    },
+    {
+      "path": "src/components/TaskPanel.tsx",
+      "sha256": "dfb3bb47095e54e0f9b30a152839987f74b2dc6dc8ba2547f175ca855ac23f1c",
+      "lines": 261
+    },
+    {
+      "path": "src/components/ToastHost.tsx",
+      "sha256": "b0a98715e69b51779f204b30ed8209a0c80ab84aa284412fd0afb0ba97d861bf",
+      "lines": 22
+    },
+    {
+      "path": "src/components/TopBar.tsx",
+      "sha256": "dacd84cd0dfd4542c5c18ffcb44cf444e6cc1aa857f7110c14b3cd364a3fc5a2",
+      "lines": 247
+    },
+    {
+      "path": "src/logic.ts",
+      "sha256": "396acd1b711586390fa66af801f85e4547a34fff940c719573befddfe016b919",
+      "lines": 67
+    },
+    {
+      "path": "src/main.tsx",
+      "sha256": "8d03c9d999e14d989dceb41c6362089b4c5465dd8ed65d7244f63cab0e229150",
+      "lines": 10
+    },
+    {
+      "path": "src/progressStore.ts",
+      "sha256": "de5ca2c133993dd55150f8629744230d6b3d0caf6e3d86df549d888f3959bbde",
+      "lines": 54
+    },
+    {
+      "path": "src/tauriWebPreview.ts",
+      "sha256": "7f07d2cdf862936bc046edff5596aaca993d7353ea03f7041f515706658c07f4",
+      "lines": 186
+    },
+    {
+      "path": "src/terminalTheme.ts",
+      "sha256": "04a27df9c50513e59dac9a7d67d1fe94c5838d2efeb493ef98c91d274aab2519",
+      "lines": 38
+    },
+    {
+      "path": "src/toastStore.ts",
+      "sha256": "c587be721263903e92790fa8c64119c723d3e5d6579e4bcb3a556e1500425ea6",
+      "lines": 34
+    },
+    {
+      "path": "src/types.ts",
+      "sha256": "b977cd66de1e40dd702872f3e69730fb361436d3c94261fce4026aae2f72f3a3",
+      "lines": 108
+    },
+    {
+      "path": "src/ui/spring.tsx",
+      "sha256": "c4d0ed74001ea44441cdb093eeb0bf4277c4bf1cb4edf27a7334ac8e2037105a",
+      "lines": 190
+    },
+    {
+      "path": "src/vite-env.d.ts",
+      "sha256": "65996936fbb042915f7b74a200fcdde7e410f32a669b1ab9597cfaa4b0faddb5",
+      "lines": 1
+    },
+    {
+      "path": "src-tauri/src/file_ops.rs",
+      "sha256": "9e90e167a45087305d91bb1d91b182fce430d437e644aff053f2fafcca3d692e",
+      "lines": 183
+    },
+    {
+      "path": "src-tauri/src/lib.rs",
+      "sha256": "c78eea91f9eab50e3c7398c0d01622b24809b5b197d3ba0d516285b24a9a2fc2",
+      "lines": 2186
+    },
+    {
+      "path": "src-tauri/src/main.rs",
+      "sha256": "52000171ab3273190541f67cbe2c57b64fd81434fc96b686927f938ac887191d",
+      "lines": 5
+    },
+    {
+      "path": "src-tauri/src/sftp_manager.rs",
+      "sha256": "ebb59e510c1bff3253b9e928b488b3dca3f3c23453bddf038c10a674d575fd8c",
+      "lines": 310
+    },
+    {
+      "path": "src-tauri/src/ssh_manager.rs",
+      "sha256": "be03b8ba739fa892ff0af4141d2741ac79656ad928f9d72b55373cf9f72207cf",
+      "lines": 1314
+    },
+    {
+      "path": "tests/README.md",
+      "sha256": "dcbfdbc25f57a3ca7033df61166cbc6e585784fb8a06bd34aa8fc23581f5a57d",
+      "lines": 24
+    },
+    {
+      "path": "tests/logic.test.mjs",
+      "sha256": "cf764d57029d7f199ee629b1709df7f8110300e9b0d20da185448e1b2f0b3725",
+      "lines": 40
+    },
+    {
+      "path": "build_release.sh",
+      "sha256": "0b6392a69497ba5b8237ec6f88235c4c9ee9c52886dc28e599c3e315d8521802",
+      "lines": 25
+    },
+    {
+      "path": "package.json",
+      "sha256": "067285e0caaf16af3c64fa8aa3722f31916401606278f54678dc08f4df3c457e",
+      "lines": 35
+    },
+    {
+      "path": "package-lock.json",
+      "sha256": "e112aba9aad00b5c0edb6f954b5f0c56ce405be01a7714314b498dc90b4da51c",
+      "lines": 2186
+    },
+    {
+      "path": "tsconfig.json",
+      "sha256": "8c90f229d37238aa2bd57fdac59b8024d75f7b2bf9c9c250024a234c29356610",
+      "lines": 21
+    },
+    {
+      "path": "vite.config.ts",
+      "sha256": "02c451fe24f2d8792894b6ced8b443ee0b9efba5b3861c2848a27ab77e4afb48",
+      "lines": 34
+    },
+    {
+      "path": "src-tauri/Cargo.toml",
+      "sha256": "6ba72e72ede871845fb97a5176707aa52acda4b1a1440cd3e1890368821cf313",
+      "lines": 24
+    },
+    {
+      "path": "src-tauri/Cargo.lock",
+      "sha256": "e2c54246f766c9f788259b6af7c892d15149045848d57eae75c759ebc068a2f1",
+      "lines": 4768
+    },
+    {
+      "path": "src-tauri/build.rs",
+      "sha256": "487059eaf8a947b80f20a9aacac038a5047b2ad69d2401b827376c67d6fe847f",
+      "lines": 3
+    },
+    {
+      "path": "src-tauri/tauri.conf.json",
+      "sha256": "4de15e93012afa32b693372a78692b1455040679b5a377bfe5fae4ec50426b3b",
+      "lines": 45
+    },
+    {
+      "path": "src-tauri/capabilities/default.json",
+      "sha256": "7460acc77e8319431910c9531071682c662e0dc1a5e9d1a2217c3c4d8d2438e5",
+      "lines": 14
+    },
+    {
+      "path": "index.html",
+      "sha256": "29068e5bdc845856d2dbab5586acf88e02cfe3fdd8a98ed378d28ccf26184a76",
+      "lines": 13
+    },
+    {
+      "path": "src/components/FileItemIcon.tsx",
+      "sha256": "4a0d7e21ee0a1cdd21f652ba141b774909bd8e6721c2788b3951c7929a9a9fc8",
+      "lines": 42
+    }
+  ]
+}

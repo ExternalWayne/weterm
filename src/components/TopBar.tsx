@@ -128,7 +128,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <Info size={14} /> About Weterm
           </div>
           <div className="brand-menu-sep" />
-          <div className="brand-menu-item muted">Weterm v1.0.2 - Neilos</div>
+          <div className="brand-menu-item muted">Weterm v1.0.3 - Neilos</div>
         </SpringSurface>
       </div>
       <div className="topbar-tabs" role="tablist" aria-label="SSH sessions">
@@ -227,7 +227,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <img src="/weterm-blink.gif" alt="" style={{ width: 36, height: 36, borderRadius: 9 }} />
             <h3 style={{ margin: 0 }}>Weterm</h3>
           </div>
-          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version 1.0.2</p>
+          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version 1.0.3</p>
           <p style={{ color: "var(--ac)", fontSize: "var(--fs-md)", margin: "4px 0", fontWeight: 500 }}>Neilos</p>
           <div style={{ height: 1, background: "var(--glass-hairline)", margin: "12px 0" }} />
           <p style={{ color: "var(--fg3)", fontSize: "var(--fs-sm)", margin: "4px 0" }}>© 2025 Benz lau</p>

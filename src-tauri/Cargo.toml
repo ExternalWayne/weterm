@@ -1,6 +1,6 @@
 [package]
 name = "weterm"
-version = "1.0.2"
+version = "1.0.3"
 description = "A MobaXterm-like SSH/SFTP client for macOS"
 authors = ["Benz lau"]
 edition = "2021"

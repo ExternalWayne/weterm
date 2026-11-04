@@ -1,0 +1,2 @@
+   Compiling weterm v1.0.3 (/Users/binliu/Documents/Newapp/weterm-review/src-tauri)
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 3.75s

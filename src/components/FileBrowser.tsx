@@ -4,11 +4,12 @@ import { showToast } from "../toastStore";
 import { topLevelSelection } from "../logic";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowRightLeft, Check, ChevronRight, ClipboardCopy, Download, FileText, Folder,
+  ArrowRightLeft, Check, ChevronRight, ClipboardCopy, Download,
   FolderPlus, Search, ArrowUp, List, ListTree, Minus, Pencil, RefreshCw, Trash2, Upload,
 } from "lucide-react";
 import type { FileEntry } from "../types";
 import { clampMenuPoint, SpringSurface, useLast } from "../ui/spring";
+import FileItemIcon from "./FileItemIcon";
 
 // Cached size display string — avoid allocating on every render
 function sz(s: number): string {
@@ -61,8 +62,8 @@ const FileRow = memo(function FileRow({
         </span>
       </span>
       <span className="fb-n" title={f.name}>
-        {f.is_dir ? <Folder className="ico ico-d" size={15} /> : <FileText className="ico ico-f" size={14} />}
-        {f.name}
+        <FileItemIcon isDirectory={f.is_dir} isLink={f.permissions.startsWith("l")} />
+        <span className="fb-file-label">{f.name}</span>
       </span>
       {showPerms && <span className="fb-p">{f.permissions}</span>}
       {showOwner && <span className="fb-o">{f.owner}</span>}
@@ -104,13 +105,14 @@ const TreeFileRow = memo(function TreeFileRow({
             onClick={e => { e.stopPropagation(); onToggle(); }}
             title={isExpanded ? "Collapse folder" : "Expand folder"}
             aria-label={isExpanded ? "Collapse" : "Expand"}
+            aria-expanded={isExpanded}
           >
             <ChevronRight size={12} />
           </button>
         ) : (
           <span className="fb-chevron-spacer" />
         )}
-        {f.is_dir ? <Folder className="ico ico-d" size={15} /> : <FileText className="ico ico-f" size={14} />}
+        <FileItemIcon isDirectory={f.is_dir} expanded={isExpanded} isLink={f.permissions.startsWith("l")} />
         <span className="fb-tree-label">{f.name}</span>
       </span>
       {showPerms && <span className="fb-p">{f.permissions}</span>}
@@ -493,7 +495,7 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
         {currentPath !== "/" && (
           <div className="fb-row" onDoubleClick={up} title="Go to parent directory">
             <span className="fb-check-cell" />
-            <span className="fb-n"><Folder className="ico ico-d" size={15} />..</span>
+            <span className="fb-n"><FileItemIcon isDirectory />..</span>
             {showFilePermissions && <span className="fb-p" />}
             {showFileOwner && <span className="fb-o" />}
             {showFileModified && <span className="fb-m" />}

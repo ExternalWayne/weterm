@@ -1,5 +1,5 @@
-> 1.0.2: [Audit and limitations](AUDIT-1.0.2.md) | [Regression tests](tests/README.md)
-> Releases: [Download Weterm 1.0.2](https://github.com/ExternalWayne/weterm/releases/tag/v1.0.2). Apple Silicon and Intel DMGs also in releases/. Ad-hoc signed; not notarized. No universal DMG in this release.
+> 1.0.3: [Audit and limitations](AUDIT-1.0.3.md) | [Regression tests](tests/README.md)
+> Releases: [Download Weterm 1.0.3](releases/). Apple Silicon and Intel DMGs also in releases/. Ad-hoc signed; not notarized. No universal DMG in this release.
 
 # Weterm — macOS SSH/SFTP Client
 
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  Version 1.0.2 · Νείλος (Nile) · © 2025 Benz lau · weterm@foxmail.com
+  Version 1.0.3 · Νείλος (Nile) · © 2025 Benz lau · weterm@foxmail.com
 </p>
 
 ---
@@ -56,8 +56,8 @@
 
 | 版本 / Version | 适用芯片 / Architecture | 大小 / Size | 说明 / Notes |
 |---|---|---|---|
-| `Weterm_1.0.2_aarch64.dmg` | Apple Silicon (M1/M2/M3/M4) | 6.6 MB | 原生 ARM64 / Native ARM64 |
-| `Weterm_1.0.2_x86_64.dmg` | Intel Mac | 6.8 MB | 原生 Intel / Native Intel |
+| `Weterm_1.0.3_aarch64.dmg` | Apple Silicon (M1/M2/M3/M4) | 6.6 MB | 原生 ARM64 / Native ARM64 |
+| `Weterm_1.0.3_x86_64.dmg` | Intel Mac | 6.8 MB | 原生 Intel / Native Intel |
 
 ### 系统要求 / System Requirements
 
@@ -610,5 +610,5 @@ npm run tauri build
 ---
 
 <p align="center">
-  <sub>Weterm v1.0.2 · Νείλος · Built with Tauri v2 + React 19 · © 2025 Benz lau</sub>
+  <sub>Weterm v1.0.3 · Νείλος · Built with Tauri v2 + React 19 · © 2025 Benz lau</sub>
 </p>

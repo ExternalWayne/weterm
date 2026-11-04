@@ -535,8 +535,30 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   display: inline-flex; align-items: center; justify-content: center;
   color: var(--ac);
 }
-.ico.ico-d { color: var(--ac); filter: drop-shadow(0 1px 1px color-mix(in srgb, var(--ac) 30%, transparent)); }
-.ico.ico-f { color: var(--ac2); }
+.fb-file-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Familiar blue folders and neutral paper remain distinct in custom themes. */
+.file-item-icon { width: 20px; height: 20px; flex: 0 0 20px; overflow: visible; }
+.file-item-icon-folder .file-icon-top { stop-color: #80d9fb; }
+.file-item-icon-folder .file-icon-bottom { stop-color: #36a9e8; }
+.folder-icon-back { fill: #278bc6; stroke: #1976ae; stroke-width: .6; }
+.folder-icon-paper { fill: #d7f3ff; }
+.folder-icon-front { stroke: #238ac3; stroke-width: .65; }
+.folder-icon-highlight { stroke: #d7f6ff; stroke-width: .7; stroke-linecap: round; opacity: .8; }
+.file-item-icon-document .file-icon-top { stop-color: #f4f5f7; }
+.file-item-icon-document .file-icon-bottom { stop-color: #cdd3dc; }
+.document-icon-sheet { stroke: #8994a4; stroke-width: .75; stroke-linejoin: round; }
+.document-icon-fold { fill: #b8c2ce; stroke: #8994a4; stroke-width: .75; stroke-linejoin: round; }
+.document-icon-lines { stroke: #7b8797; stroke-width: 1; stroke-linecap: round; }
+.file-icon-link-bg { fill: var(--bg2); stroke: var(--fg2); stroke-width: .6; }
+.file-icon-link-arrow { stroke: var(--fg); stroke-width: 1.2; stroke-linecap: round; stroke-linejoin: round; }
+[data-theme="light"] .file-item-icon-document .file-icon-top { stop-color: #fff; }
+[data-theme="light"] .file-item-icon-document .file-icon-bottom { stop-color: #eef1f5; }
+@media (forced-colors: active) {
+  .file-item-icon path { fill: Canvas; stroke: CanvasText; }
+  .file-icon-link-bg { fill: Canvas; stroke: CanvasText; }
+  .file-icon-link-arrow { fill: none; }
+}
 
 /* ── Multi-select ── */
 .fb-check-hdr { width: 24px; flex-shrink: 0; display: flex; align-items: center; justify-content: center; cursor: pointer; }
@@ -559,16 +581,17 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
 
 /* ── Batch action bar ── */
 .fb-batch-bar {
-  display: flex; align-items: center; justify-content: space-between;
+  display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
   padding: var(--sp-2) var(--sp-4);
   background: var(--glass-soft);
   -webkit-backdrop-filter: blur(var(--blur-sm)) saturate(var(--saturate));
   backdrop-filter: blur(var(--blur-sm)) saturate(var(--saturate));
   border-top: 1px solid var(--glass-hairline);
-  flex-shrink: 0; gap: var(--sp-4);
+  flex-shrink: 0; gap: var(--sp-2);
 }
 .fb-batch-info { font-size: var(--fs-xs); color: var(--ac); font-weight: 600; white-space: nowrap; }
-.fb-batch-actions { display: flex; gap: var(--sp-2); }
+.fb-batch-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); min-width: 0; max-width: 100%; }
+.fb-batch-actions .btn { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 /* Batch buttons use .btn.btn-sm system */
 
 /* ═══════════════════════════════════════════════════════════════
@@ -1229,6 +1252,9 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
    ═══════════════════════════════════════════════════════════════ */
 .drag-ghost {
   position: fixed;
+  left: 0; top: 0;
+  display: flex; align-items: center; gap: 8px;
+  max-width: min(280px, calc(100vw - 32px));
   z-index: var(--z-drag);
   pointer-events: none;
   background: var(--glass-strong);
@@ -1241,6 +1267,13 @@ input:focus-visible, select:focus-visible, textarea:focus-visible {
   font-size: var(--fs-sm);
   box-shadow: var(--shadow-3);
   white-space: nowrap;
+}
+.drag-ghost-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.drag-ghost-count {
+  flex-shrink: 0; min-width: 20px; height: 20px; padding: 0 5px;
+  display: grid; place-items: center; border-radius: 10px;
+  background: var(--ac); color: #fff; font-size: var(--fs-xs); font-weight: 600;
+  font-variant-numeric: tabular-nums;
 }
 
 /* ═══════════════════════════════════════════════════════════════

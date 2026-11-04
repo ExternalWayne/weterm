@@ -1,0 +1,12 @@
+{
+  "result": "PASS",
+  "entries": 3,
+  "checks": [
+    "file bytes",
+    "file permissions",
+    "symbolic link targets",
+    "empty folders"
+  ],
+  "upload": "native UI Upload button",
+  "download": "native UI Download button"
+}

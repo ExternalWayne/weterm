@@ -90,8 +90,22 @@ if (!tauri) {
           { id: "cmd-1", name: "Deploy", command: "./deploy.sh" },
           { id: "cmd-2", name: "Disk", command: "df -h" },
         ];
-      case "local_list_files":
-        return sampleFiles;
+      case "local_list_files": {
+        // Return children of the requested directory, never the parent itself.
+        // Reusing the root rows here made expanding Projects recurse forever.
+        const path = String(args?.path ?? "~/Desktop").replace(/^~(?=\/|$)/, "/Users/binliu").replace(/\/+$/, "");
+        if (path.endsWith("/Projects")) {
+          return [
+            { ...sampleFiles[2], name: "README.md", path: `${path}/README.md` },
+            { ...sampleFiles[3], name: "jsesc", path: `${path}/jsesc`, permissions: "lrwxr-xr-x", size: 18 },
+            { ...sampleFiles[2], name: "项目说明 — a long document name.md", path: `${path}/项目说明 — a long document name.md` },
+          ];
+        }
+        if (["/Users/binliu", "/Users/binliu/Desktop"].includes(path)) {
+          return sampleFiles.map(f => ({ ...f, path: `${path}/${f.name}` }));
+        }
+        return [];
+      }
       case "list_notepad_files":
         return [{ name: "notes.txt", size: 240, modified: "Aug 12 09:12" }];
       case "load_notepad":
