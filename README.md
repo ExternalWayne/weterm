@@ -1,5 +1,5 @@
 > 1.0.3: [Audit and limitations](AUDIT-1.0.3.md) | [Regression tests](tests/README.md)
-> Releases: [Download Weterm 1.0.3](releases/). Apple Silicon and Intel DMGs also in releases/. Ad-hoc signed; not notarized. No universal DMG in this release.
+> Releases: [Download Weterm 1.0.3](https://github.com/ExternalWayne/weterm/releases/tag/v1.0.3). Apple Silicon and Intel DMGs also in releases/. Ad-hoc signed; not notarized. No universal DMG in this release.
 
 # Weterm — macOS SSH/SFTP Client
 
