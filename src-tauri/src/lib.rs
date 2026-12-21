@@ -7,7 +7,7 @@ use ssh_manager::{SftpSession, SshManager, TransferManager};
 use std::collections::HashMap;
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use tauri::async_runtime;
 use tauri::{AppHandle, Emitter, Manager, State};
@@ -57,6 +57,7 @@ struct AppState {
     cancel_tokens: Mutex<HashMap<String, Arc<AtomicBool>>>,
     transfer_sessions: Arc<Mutex<HashMap<String, String>>>,
     active_transfers: Arc<Mutex<usize>>, // max 2 concurrent (queued)
+    local_cpu_ticks: Mutex<Option<[u32; 4]>>, // previous local CPU ticks baseline
     remote_cpu_ticks: Mutex<HashMap<String, Vec<u64>>>, // per-session previous CPU ticks
     remote_network_prev: Mutex<HashMap<String, (u64, u64, Instant)>>, // per-session network deltas
 }
@@ -145,6 +146,30 @@ fn connections_path() -> Result<std::path::PathBuf, String> {
     Ok(dir.join("connections.json"))
 }
 
+/// Preserve a corrupt state file beside the original so the app can recover
+/// with defaults without silently destroying the user's data.
+fn backup_corrupt_file(path: &std::path::Path) -> Option<std::path::PathBuf> {
+    let file_name = path.file_name()?.to_string_lossy();
+    let backup = path.with_file_name(format!(
+        "{}.corrupt-{}",
+        file_name,
+        file_ops::unique_suffix()
+    ));
+    match std::fs::rename(path, &backup) {
+        Ok(()) => {
+            eprintln!("Backed up unreadable file to {}", backup.display());
+            Some(backup)
+        }
+        Err(error) => {
+            eprintln!(
+                "Could not back up unreadable file {}: {error}",
+                path.display()
+            );
+            None
+        }
+    }
+}
+
 #[tauri::command]
 async fn save_connections(list: Vec<SavedConnection>) -> Result<(), String> {
     let p = connections_path()?;
@@ -159,7 +184,14 @@ async fn load_connections() -> Result<Vec<SavedConnection>, String> {
         return Ok(Vec::new());
     }
     let s = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    serde_json::from_str(&s).map_err(|e| e.to_string())
+    match serde_json::from_str(&s) {
+        Ok(list) => Ok(list),
+        Err(error) => {
+            eprintln!("Ignoring corrupt connections file: {error}");
+            backup_corrupt_file(&p);
+            Ok(Vec::new())
+        }
+    }
 }
 
 // ── Terminal commands (connections lock) ──
@@ -743,7 +775,6 @@ async fn cancel_transfer(
 ) -> Result<(), String> {
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
-        let _ = ensure_cancel_token(&state.cancel_tokens, &transfer_id)?;
         let tokens = state.cancel_tokens.lock().map_err(|e| e.to_string())?;
         if let Some(token) = tokens.get(&transfer_id) {
             token.store(true, Ordering::SeqCst);
@@ -755,14 +786,13 @@ async fn cancel_transfer(
 }
 
 /// macOS CPU ticks come from Mach host_statistics; kern.cp_times is a BSD-only sysctl.
-fn get_cpu_percent() -> f64 {
+fn get_cpu_percent(previous: &mut Option<[u32; 4]>) -> f64 {
     unsafe extern "C" {
         fn mach_port_deallocate(
             task: libc::mach_port_t,
             name: libc::mach_port_t,
         ) -> libc::kern_return_t;
     }
-    static PREVIOUS: OnceLock<Mutex<Option<[u32; 4]>>> = OnceLock::new();
     let mut info = libc::host_cpu_load_info { cpu_ticks: [0; 4] };
     let mut count = libc::HOST_CPU_LOAD_INFO_COUNT;
     // SAFETY: info is a four-word HOST_CPU_LOAD_INFO buffer and count matches its size.
@@ -781,10 +811,7 @@ fn get_cpu_percent() -> f64 {
     if result != 0 {
         return 0.0;
     }
-    let Ok(mut previous) = PREVIOUS.get_or_init(|| Mutex::new(None)).lock() else {
-        return 0.0;
-    };
-    let percent = previous
+    let percent = (*previous)
         .map(|old| {
             let delta: Vec<u64> = info
                 .cpu_ticks
@@ -805,9 +832,13 @@ fn get_cpu_percent() -> f64 {
 }
 
 #[tauri::command]
-async fn get_system_info() -> Result<String, String> {
-    async_runtime::spawn_blocking(|| {
-        let cpu = format!("{:.1}", get_cpu_percent());
+async fn get_system_info(state: State<'_, Arc<AppState>>) -> Result<String, String> {
+    let state = state.inner().clone();
+    async_runtime::spawn_blocking(move || {
+        let cpu = {
+            let mut previous = state.local_cpu_ticks.lock().map_err(|e| e.to_string())?;
+            format!("{:.1}", get_cpu_percent(&mut previous))
+        };
         let mem = Command::new("sh")
             .arg("-c")
             .arg("vm_stat 2>/dev/null | awk 'NR==1 {gsub(/[^0-9]/,\"\",$8); p=$8} /Pages active/ {a=int($NF)} /Pages wired down/ {w=int($NF)} END {printf \"%.1f\", (a+w)*p/1073741824}'")
@@ -872,11 +903,12 @@ fn parse_ps_output(raw: &str) -> Vec<ProcessInfo> {
 }
 
 fn collect_local_monitor_data(
+    prev_cpu: &mut Option<[u32; 4]>,
     prev_rx: &mut u64,
     prev_tx: &mut u64,
     prev_time: &mut Instant,
 ) -> MonitorData {
-    let cpu = get_cpu_percent();
+    let cpu = get_cpu_percent(prev_cpu);
     let mem_used = Command::new("sh")
         .arg("-c")
         .arg("vm_stat 2>/dev/null | awk 'NR==1 {gsub(/[^0-9]/,\"\",$8); p=$8} /Pages active/ {a=int($NF)} /Pages wired down/ {w=int($NF)} END {printf \"%.1f\", (a+w)*p/1073741824}'")
@@ -927,30 +959,41 @@ fn collect_local_monitor_data(
     }
 }
 
-/// Module-level stop flag for the local monitor thread.
-static MONITOR_RUNNING: OnceLock<Arc<AtomicBool>> = OnceLock::new();
+/// Active local monitor thread flag, if one is running.
+static MONITOR_RUNNING: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
 
 #[tauri::command]
 async fn start_monitor(app: AppHandle) {
-    let running = MONITOR_RUNNING.get_or_init(|| Arc::new(AtomicBool::new(false)));
-    if running.load(Ordering::SeqCst) {
-        return;
-    } // already running
-    running.store(true, Ordering::SeqCst);
-    let running_clone = Arc::clone(running);
+    let running_clone = {
+        let Ok(mut guard) = MONITOR_RUNNING.lock() else {
+            return;
+        };
+        if guard
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        {
+            return;
+        }
+        let flag = Arc::new(AtomicBool::new(true));
+        *guard = Some(Arc::clone(&flag));
+        flag
+    };
 
     std::thread::spawn(move || {
         let (mut prev_rx, mut prev_tx) = get_local_network_bytes();
         let mut prev_time = Instant::now();
-        // First call: just establish baseline (no valid delta yet)
-        let _ = get_local_network_bytes(); // seed network counters
-                                           // Skip first tick — we need two samples for delta
+        let mut prev_cpu = None;
         while running_clone.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(1000));
             if !running_clone.load(Ordering::SeqCst) {
                 break;
             }
-            let data = collect_local_monitor_data(&mut prev_rx, &mut prev_tx, &mut prev_time);
+            let data = collect_local_monitor_data(
+                &mut prev_cpu,
+                &mut prev_rx,
+                &mut prev_tx,
+                &mut prev_time,
+            );
             let _ = app.emit("monitor-data", data);
         }
     });
@@ -958,8 +1001,10 @@ async fn start_monitor(app: AppHandle) {
 
 #[tauri::command]
 async fn stop_monitor() {
-    if let Some(running) = MONITOR_RUNNING.get() {
-        running.store(false, Ordering::SeqCst);
+    if let Ok(mut guard) = MONITOR_RUNNING.lock() {
+        if let Some(flag) = guard.take() {
+            flag.store(false, Ordering::SeqCst);
+        }
     }
 }
 
@@ -1000,12 +1045,13 @@ fn activity_path(
     base_path: &str,
     host: &str,
     username: &str,
+    port: u16,
 ) -> Result<std::path::PathBuf, String> {
     file_ops::validate_name(host)?;
     file_ops::validate_name(username)?;
     let dir = std::path::PathBuf::from(resolve_tilde(base_path));
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir.join(format!("{}@{}.json", username, host)))
+    Ok(dir.join(format!("{}@{}:{}.json", username, host, port)))
 }
 
 #[tauri::command]
@@ -1013,9 +1059,10 @@ async fn load_activity_history(
     base_path: String,
     host: String,
     username: String,
+    port: u16,
 ) -> Result<Vec<ActivityEntryData>, String> {
     async_runtime::spawn_blocking(move || {
-        let p = activity_path(&base_path, &host, &username)?;
+        let p = activity_path(&base_path, &host, &username, port)?;
         if !p.exists() {
             return Ok(Vec::new());
         }
@@ -1031,10 +1078,11 @@ async fn save_activity_history(
     base_path: String,
     host: String,
     username: String,
+    port: u16,
     entries: Vec<ActivityEntryData>,
 ) -> Result<(), String> {
     async_runtime::spawn_blocking(move || {
-        let p = activity_path(&base_path, &host, &username)?;
+        let p = activity_path(&base_path, &host, &username, port)?;
         let s = serde_json::to_string_pretty(&entries).map_err(|e| e.to_string())?;
         file_ops::atomic_write(&p, s.as_bytes())
     })
@@ -1044,6 +1092,34 @@ async fn save_activity_history(
 
 // ── Remote system info (per-session) ──
 
+const REMOTE_SYSTEM_INFO_CMD: &str = "printf '__WETERM_CPU__\\n'; head -1 /proc/stat 2>/dev/null || echo ''; printf '__WETERM_MEM__\\n'; awk '/MemTotal:/{mt=$2} /MemAvailable:/{ma=$2} END{if(mt>0) printf \"%.1f|%.1f\",(mt-ma)/1048576,mt/1048576; else print \"--|--\"}' /proc/meminfo 2>/dev/null || echo '--|--'";
+
+const REMOTE_MONITOR_CMD: &str = "printf '__WETERM_CPU__\\n'; head -1 /proc/stat 2>/dev/null || echo ''; printf '__WETERM_MEM__\\n'; awk '/MemTotal:/{mt=$2} /MemAvailable:/{ma=$2} END{if(mt>0) printf \"%.1f|%.1f\",(mt-ma)/1048576,mt/1048576; else print \"0|0\"}' /proc/meminfo 2>/dev/null || echo '0|0'; printf '\\n__WETERM_NET__\\n'; cat /proc/net/dev 2>/dev/null | awk 'NR>2 && $1 ~ /^(eth|ens|enp|wlan)/{gsub(/:/,\"\",$1); print $2,$10; exit}' || echo '0 0'; printf '\\n__WETERM_PS__\\n'; ps -eo pid,pcpu,pmem,comm --sort=-pcpu --no-headers 2>/dev/null | head -10 || echo ''";
+
+fn parse_sections<'a>(raw: &'a str, markers: &[&str]) -> Vec<&'a str> {
+    let mut sections = Vec::with_capacity(markers.len());
+    for (index, marker) in markers.iter().enumerate() {
+        let needle = format!("{marker}\n");
+        let Some(start) = raw.find(&needle) else {
+            sections.push("");
+            continue;
+        };
+        let content_start = start + needle.len();
+        let end = markers[index + 1..]
+            .iter()
+            .filter_map(|next| {
+                let next_needle = format!("{next}\n");
+                raw[content_start..]
+                    .find(&next_needle)
+                    .map(|position| content_start + position)
+            })
+            .min()
+            .unwrap_or(raw.len());
+        sections.push(raw[content_start..end].trim());
+    }
+    sections
+}
+
 #[tauri::command]
 async fn get_remote_system_info(
     state: State<'_, Arc<AppState>>,
@@ -1052,19 +1128,19 @@ async fn get_remote_system_info(
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
     let sess = state.quick.lock().map_err(|e| e.to_string())?.get(&id)?;
-
-    // Read /proc/stat CPU line (raw ticks: user nice system idle iowait irq softirq steal)
-    let cpu_line = sess.execute( "head -1 /proc/stat 2>/dev/null || echo ''")?;
+    let raw = sess.execute(REMOTE_SYSTEM_INFO_CMD)?;
+    let sections = parse_sections(&raw, &["__WETERM_CPU__", "__WETERM_MEM__"]);
+    let cpu_line = sections[0];
     let ticks: Vec<u64> = cpu_line
         .split_whitespace()
         .skip(1) // skip "cpu"
         .filter_map(|s| s.parse().ok())
         .collect();
-
-    // Read memory info: used|total
-    let mem_raw = sess.execute(
-        "awk '/MemTotal:/{mt=$2} /MemAvailable:/{ma=$2} END{if(mt>0) printf \"%.1f|%.1f\",(mt-ma)/1048576,mt/1048576; else print \"--|--\"}' /proc/meminfo 2>/dev/null || echo '--|--'")?;
-    let mem_str = mem_raw.trim().to_string();
+    let mem_str = if sections[1].is_empty() {
+        "--|--".to_string()
+    } else {
+        sections[1].to_string()
+    };
 
     // Delta CPU calculation: compare current ticks with previous call's ticks
     let cpu_str = {
@@ -1110,9 +1186,12 @@ async fn get_remote_monitor_data(
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
     let sess = state.quick.lock().map_err(|e| e.to_string())?.get(&id)?;
-
-    // CPU: reuse /proc/stat delta logic (same as get_remote_system_info)
-    let cpu_line = sess.execute( "head -1 /proc/stat 2>/dev/null || echo ''")?;
+    let raw = sess.execute(REMOTE_MONITOR_CMD)?;
+    let sections = parse_sections(
+        &raw,
+        &["__WETERM_CPU__", "__WETERM_MEM__", "__WETERM_NET__", "__WETERM_PS__"],
+    );
+    let cpu_line = sections[0];
     let ticks: Vec<u64> = cpu_line
         .split_whitespace()
         .skip(1)
@@ -1143,19 +1222,15 @@ async fn get_remote_monitor_data(
         pct
     };
 
-    // Memory: same awk as get_remote_system_info but return f64
-    let mem_raw = sess.execute(
-        "awk '/MemTotal:/{mt=$2} /MemAvailable:/{ma=$2} END{if(mt>0) printf \"%.1f|%.1f\",(mt-ma)/1048576,mt/1048576; else print \"0|0\"}' /proc/meminfo 2>/dev/null || echo '0|0'")?;
-    let mem_parts: Vec<f64> = mem_raw.trim().split('|')
+    let mem_parts: Vec<f64> = sections[1]
+        .split('|')
         .filter_map(|s| s.parse().ok()).collect();
     let (mem_used, mem_total) = if mem_parts.len() >= 2 {
         (mem_parts[0], mem_parts[1])
     } else { (0.0, 0.0) };
 
-    // Network: /proc/net/dev, first active eth/ens/enp/wlan interface
-    let net_raw = sess.execute(
-        "cat /proc/net/dev 2>/dev/null | awk 'NR>2 && $1 ~ /^(eth|ens|enp|wlan)/{gsub(/:/,\"\",$1); print $2,$10; exit}' || echo '0 0'")?;
-    let net_parts: Vec<u64> = net_raw.split_whitespace()
+    let net_parts: Vec<u64> = sections[2]
+        .split_whitespace()
         .filter_map(|s| s.parse().ok()).collect();
     let (rx, tx) = if net_parts.len() >= 2 {
         (net_parts[0], net_parts[1])
@@ -1176,10 +1251,7 @@ async fn get_remote_monitor_data(
         (rs, ts)
     };
 
-    // Top processes
-    let ps_raw = sess.execute(
-        "ps -eo pid,pcpu,pmem,comm --sort=-pcpu --no-headers 2>/dev/null | head -10 || echo ''")?;
-    let procs = parse_ps_output(&ps_raw);
+    let procs = parse_ps_output(sections[3]);
 
     Ok(MonitorData {
         cpu_percent: (cpu_pct * 10.0).round() / 10.0,
@@ -1224,6 +1296,8 @@ pub struct AppSettings {
     #[serde(default)]
     pub custom_colors: Option<String>, // JSON: {"--bg":"#...", ...}
     #[serde(default = "default_ui_font_family")]
+    pub font_family: String,
+    #[serde(default = "default_ui_font_family")]
     pub ui_font_family: String,
     #[serde(default = "default_terminal_font_family")]
     pub terminal_font_family: String,
@@ -1255,7 +1329,7 @@ pub struct AppSettings {
     #[serde(default = "default_activity_save_path")]
     pub activity_save_path: String,
     // Monitor panel
-    #[serde(default = "default_true")]
+    #[serde(default)]
     pub show_monitor_tab: bool,
     // Monitor refresh interval in ms
     #[serde(default = "default_monitor_refresh_ms")]
@@ -1286,7 +1360,7 @@ fn default_max_display() -> usize {
     50
 }
 fn default_theme() -> String {
-    "dark".into()
+    "light".into()
 }
 fn default_terminal_font_size() -> u32 {
     13
@@ -1298,8 +1372,10 @@ fn default_notepad_font_size() -> u32 {
     11
 }
 fn default_ui_font_family() -> String {
-    "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif".into()
+    "MiSans".into()
 }
+const LEGACY_UI_FONT_FAMILY: &str =
+    "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif";
 fn default_terminal_font_family() -> String {
     "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace".into()
 }
@@ -1349,8 +1425,9 @@ impl Default for AppSettings {
             show_login_time: true,
             show_duration: true,
             status_style: default_status_style(),
-            theme: "dark".into(),
+            theme: default_theme(),
             custom_colors: None,
+            font_family: default_ui_font_family(),
             ui_font_family: default_ui_font_family(),
             terminal_font_family: default_terminal_font_family(),
             notepad_font_family: default_notepad_font_family(),
@@ -1365,7 +1442,7 @@ impl Default for AppSettings {
             show_notepad_tab: true,
             notepad_save_path: default_notepad_save_path(),
             activity_save_path: default_activity_save_path(),
-            show_monitor_tab: true,
+            show_monitor_tab: false,
             monitor_refresh_ms: default_monitor_refresh_ms(),
             monitor_cpu_alert: default_monitor_cpu_alert(),
             monitor_mem_alert: default_monitor_mem_alert(),
@@ -1382,6 +1459,23 @@ fn settings_path() -> Result<std::path::PathBuf, String> {
     Ok(dir.join("settings.json"))
 }
 
+fn sanitize_settings(mut settings: AppSettings) -> AppSettings {
+    settings.monitor_refresh_ms = settings.monitor_refresh_ms.clamp(1000, 60000);
+    settings.terminal_font_size = settings.terminal_font_size.clamp(8, 32);
+    settings.ui_font_size = settings.ui_font_size.clamp(10, 24);
+    settings.notepad_font_size = settings.notepad_font_size.clamp(8, 24);
+    settings.max_saved_entries = settings.max_saved_entries.clamp(100, 100000);
+    settings.max_display_entries = settings.max_display_entries.clamp(5, 500);
+    // Upgrade installs that kept the old Apple system font default to MiSans.
+    if settings.ui_font_family == LEGACY_UI_FONT_FAMILY || settings.ui_font_family.trim().is_empty() {
+        settings.ui_font_family = default_ui_font_family();
+    }
+    if settings.font_family == LEGACY_UI_FONT_FAMILY || settings.font_family.trim().is_empty() {
+        settings.font_family = default_ui_font_family();
+    }
+    settings
+}
+
 #[tauri::command]
 async fn load_settings() -> Result<AppSettings, String> {
     let p = settings_path()?;
@@ -1389,12 +1483,20 @@ async fn load_settings() -> Result<AppSettings, String> {
         return Ok(AppSettings::default());
     }
     let s = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-    serde_json::from_str(&s).map_err(|e| e.to_string())
+    match serde_json::from_str::<AppSettings>(&s) {
+        Ok(settings) => Ok(sanitize_settings(settings)),
+        Err(error) => {
+            eprintln!("Ignoring corrupt settings file: {error}");
+            backup_corrupt_file(&p);
+            Ok(AppSettings::default())
+        }
+    }
 }
 
 #[tauri::command]
 async fn save_settings(settings: AppSettings) -> Result<(), String> {
     let p = settings_path()?;
+    let settings = sanitize_settings(settings);
     let s = serde_json::to_string_pretty(&settings).map_err(|e| e.to_string())?;
     file_ops::atomic_write(&p, s.as_bytes())
 }
@@ -1449,16 +1551,20 @@ async fn sftp_read_file(
         let mut f = sftp
             .open(std::path::Path::new(&path))
             .map_err(|e| e.to_string())?;
-        let mut content = String::new();
         use std::io::Read;
-        let mut limited = (&mut f).take(8 * 1024 * 1024 + 1);
-        limited
-            .read_to_string(&mut content)
-            .map_err(|e| format!("Cannot open as UTF-8 text: {e}"))?;
-        if content.len() > 8 * 1024 * 1024 {
+        let mut bytes = Vec::new();
+        (&mut f)
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| format!("Cannot read remote file: {e}"))?;
+        if bytes.len() > 8 * 1024 * 1024 {
             return Err("Text editor limit is 8 MiB; download this file instead".into());
         }
-        Ok(content)
+        if bytes.contains(&0) {
+            return Err("Binary files cannot be opened in the text editor".into());
+        }
+        String::from_utf8(bytes)
+            .map_err(|_| "Cannot open as UTF-8 text: file is not valid UTF-8".into())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1551,66 +1657,25 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
         for entry in std::fs::read_dir(dir).map_err(|e| e.to_string())? {
             let e = entry.map_err(|e| e.to_string())?;
             let m = std::fs::symlink_metadata(e.path()).map_err(|e| e.to_string())?;
+            let is_dir = if m.file_type().is_symlink() {
+                std::fs::metadata(e.path())
+                    .map(|target| target.is_dir())
+                    .unwrap_or(false)
+            } else {
+                m.is_dir()
+            };
             let modified = m
                 .modified()
                 .ok()
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|d| {
-                    let secs = d.as_secs();
-                    let days = secs / 86400;
-                    let mut y = 1970i64;
-                    let mut rem = days as i64;
-                    loop {
-                        let yd = if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
-                            366
-                        } else {
-                            365
-                        };
-                        if rem < yd {
-                            break;
-                        }
-                        rem -= yd;
-                        y += 1;
-                    }
-                    let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-                    let md: [i64; 12] = [
-                        31,
-                        if leap { 29 } else { 28 },
-                        31,
-                        30,
-                        31,
-                        30,
-                        31,
-                        31,
-                        30,
-                        31,
-                        30,
-                        31,
-                    ];
-                    let mut mo = 0usize;
-                    for (i, &mdv) in md.iter().enumerate() {
-                        if rem < mdv {
-                            mo = i + 1;
-                            break;
-                        }
-                        rem -= mdv;
-                    }
-                    format!(
-                        "{:04}-{:02}-{:02} {:02}:{:02}",
-                        y,
-                        mo,
-                        rem + 1,
-                        (secs / 3600) % 24,
-                        (secs / 60) % 60
-                    )
-                })
+                .map(|d| sftp_manager::fmt_time(d.as_secs()))
                 .unwrap_or_else(|| "--".into());
             use std::os::unix::fs::MetadataExt;
             let perm = sftp_manager::fmt_perm(m.mode());
             entries.push(LocalFileEntry {
                 name: e.file_name().to_string_lossy().into(),
                 path: e.path().to_string_lossy().into(),
-                is_dir: m.is_dir(),
+                is_dir,
                 size: m.len(),
                 permissions: perm,
                 modified,
@@ -1804,61 +1869,6 @@ async fn delete_recording(id: String) -> Result<(), String> {
     std::fs::remove_file(&path).map_err(|e| e.to_string())
 }
 
-// ── Drag-out to Finder support ──
-
-fn cache_dir() -> Result<std::path::PathBuf, String> {
-    let dir = data_dir()?.join("cache");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    Ok(dir)
-}
-
-/// Download a remote file to local cache for drag-out to Finder.
-/// Returns the local file path that can be used in a drag operation.
-#[tauri::command]
-async fn cache_remote_file_for_drag(
-    state: State<'_, Arc<AppState>>,
-    id: String,
-    remote_path: String,
-) -> Result<String, String> {
-    let state = state.inner().clone();
-    async_runtime::spawn_blocking(move || {
-        let fname = std::path::Path::new(&remote_path)
-            .file_name()
-            .map(|n| n.to_string_lossy().to_string())
-            .unwrap_or_else(|| "file".to_string());
-        let dir = cache_dir()?.join(file_ops::unique_suffix());
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let local = dir.join(&fname);
-        let sess = {
-            let mgr = state.transfers.lock().map_err(|e| e.to_string())?;
-            mgr.get(&id)?
-        };
-        // Download using dedicated SFTP session (non-blocking for terminal)
-        TransferManager::download_file_only(
-            &sess,
-            &remote_path,
-            local.to_str().unwrap_or("/tmp/weterm_drag"),
-        )?;
-        Ok(local.to_string_lossy().to_string())
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
-#[tauri::command]
-async fn get_local_file_uri(path: String) -> Result<String, String> {
-    async_runtime::spawn_blocking(move || {
-        let expanded = resolve_tilde(&path);
-        let p = std::path::Path::new(&expanded);
-        if !p.exists() {
-            return Err(format!("File not found: {}", expanded));
-        }
-        Ok(format!("file://{}", expanded))
-    })
-    .await
-    .map_err(|e| e.to_string())?
-}
-
 // ── Custom Commands ──
 
 #[derive(Debug, Serialize, Deserialize, Clone)]
@@ -1883,7 +1893,14 @@ async fn load_custom_commands() -> Result<Vec<CustomCommand>, String> {
             return Ok(Vec::new());
         }
         let s = std::fs::read_to_string(&p).map_err(|e| e.to_string())?;
-        serde_json::from_str(&s).map_err(|e| e.to_string())
+        match serde_json::from_str(&s) {
+            Ok(commands) => Ok(commands),
+            Err(error) => {
+                eprintln!("Ignoring corrupt custom commands file: {error}");
+                backup_corrupt_file(&p);
+                Ok(Vec::new())
+            }
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -1931,55 +1948,7 @@ async fn list_notepad_files(dir_path: String) -> Result<Vec<NotepadFileInfo>, St
                         .modified()
                         .ok()
                         .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                        .map(|d| {
-                            let secs = d.as_secs();
-                            let days = secs / 86400;
-                            let mut y = 1970i64;
-                            let mut rem = days as i64;
-                            loop {
-                                let yd = if (y % 4 == 0 && y % 100 != 0) || y % 400 == 0 {
-                                    366
-                                } else {
-                                    365
-                                };
-                                if rem < yd {
-                                    break;
-                                }
-                                rem -= yd;
-                                y += 1;
-                            }
-                            let leap = (y % 4 == 0 && y % 100 != 0) || y % 400 == 0;
-                            let md: [i64; 12] = [
-                                31,
-                                if leap { 29 } else { 28 },
-                                31,
-                                30,
-                                31,
-                                30,
-                                31,
-                                31,
-                                30,
-                                31,
-                                30,
-                                31,
-                            ];
-                            let mut mo = 0usize;
-                            for (i, &mdv) in md.iter().enumerate() {
-                                if rem < mdv {
-                                    mo = i + 1;
-                                    break;
-                                }
-                                rem -= mdv;
-                            }
-                            format!(
-                                "{:04}-{:02}-{:02} {:02}:{:02}",
-                                y,
-                                mo,
-                                rem + 1,
-                                (secs / 3600) % 24,
-                                (secs / 60) % 60
-                            )
-                        })
+                        .map(|d| sftp_manager::fmt_time(d.as_secs()))
                         .unwrap_or_else(|| "--".into());
                     files.push(NotepadFileInfo {
                         name: path
@@ -2116,6 +2085,7 @@ pub fn run() {
             cancel_tokens: Mutex::new(HashMap::new()),
             transfer_sessions: Arc::new(Mutex::new(HashMap::new())),
             active_transfers: Arc::new(Mutex::new(0)),
+            local_cpu_ticks: Mutex::new(None),
             remote_cpu_ticks: Mutex::new(HashMap::new()),
             remote_network_prev: Mutex::new(HashMap::new()),
         }))
@@ -2164,8 +2134,6 @@ pub fn run() {
             delete_recording,
             load_custom_commands,
             save_custom_commands,
-            cache_remote_file_for_drag,
-            get_local_file_uri,
             list_notepad_files,
             load_notepad,
             save_notepad,

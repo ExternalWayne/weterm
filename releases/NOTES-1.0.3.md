@@ -2,10 +2,8 @@ Weterm 1.0.3 改善文件类型识别：蓝色分层文件夹、中性纸张文�
 
 拖拽预览显示类型、名称和数量，长名称截断。窄面板的批量操作按钮自动换行，避免被裁切。修复开发预览展开目录时的循环数据问题。
 
-19 项自动测试通过；原生目录上传下载后，内容、权限、链接与空目录比较一致。详情见 [1.0.3 检查报告](https://github.com/ExternalWayne/weterm/blob/v1.0.3/AUDIT-1.0.3.md)。
+界面改版为浅灰底、白卡片、大圆角、轻阴影与胶囊分段控件；默认浅色主题，UI 字体改用小米 MiSans（Regular 400 / Semibold 650），About 弹窗与 `public/fonts/MiSans-LICENSE.txt` 注明字体版权与许可。
+
+19 项自动测试通过；原生目录上传下载后，内容、权限、链接与空目录比较一致。详情见 AUDIT-1.0.3.md。本次界面改版后复验：`npm test` 8/8、`npm run build`、`cargo test` 8 passed（3 ignored）、`cargo clippy --all-targets -- -D warnings` 通过。
 
 Apple Silicon：Weterm_1.0.3_aarch64.dmg；Intel：Weterm_1.0.3_x86_64.dmg。校验文件：SHA256SUMS-1.0.3.txt。安装包为 ad-hoc 签名，未 Apple 公证；Intel 未在实体机器验证。
-
-下载两个安装包和校验文件后，在下载目录运行 `shasum -a 256 -c SHA256SUMS-1.0.3.txt`。
-
-![文件列表新效果](https://raw.githubusercontent.com/ExternalWayne/weterm/v1.0.3/reports/1.0.3/folders-detail.png)

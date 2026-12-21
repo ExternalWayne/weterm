@@ -1,4 +1,4 @@
-import { parseQuickConnection, validateConnection } from "../logic";
+import { normalizeHost, parseQuickConnection, validateConnection } from "../logic";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronRight, Folder, HardDrive, Pencil, Plus, Star, X } from "lucide-react";
@@ -21,7 +21,6 @@ interface Props {
 
 const GROUP_NONE = "Ungrouped";
 const groupOf = (s: SavedConnection) => s.group?.trim() || GROUP_NONE;
-const keyOf = (s: SavedConnection) => `${s.username}@${s.host}:${s.port}`;
 
 function SessionRow({ s, onDouble, onEdit, onDelete, onToggleFav, draggable, onDragStart, onDrop }: {
   s: SavedConnection;
@@ -80,6 +79,10 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dragKey, setDragKey] = useState<string | null>(null);
   const prevShowRef = useRef(show);
+  const keyOf = (s: SavedConnection) => {
+    const index = history.indexOf(s);
+    return `${index}:${s.username}@${s.host}:${s.port}`;
+  };
 
   useEffect(() => {
     if (show && !prevShowRef.current) {
@@ -142,15 +145,16 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
     const problem = validateConnection(host, user, port, auth, key);
     if (problem || !nickname.trim()) { setErr(problem || "Nickname is required"); return; }
     setBusy(true); setErr("");
+    const authChanged = auth !== editingConn.authType;
     const updated: SavedConnection = {
       ...editingConn,
       name: nickname.trim(),
-      host: host.trim(),
+      host: normalizeHost(host),
       port,
       username: user.trim(),
       authType: auth,
       keyPath: auth === "key" ? key.trim() : undefined,
-      hasKeychainSecret: auth === "password" || !!editingConn.hasKeychainSecret,
+      hasKeychainSecret: auth === "agent" ? false : (!!pass || (!authChanged && !!editingConn.hasKeychainSecret)),
       group: group.trim() || undefined,
       favorite,
     };
@@ -167,8 +171,10 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
     if (problem) { setErr(problem); return; }
     setBusy(true); setErr("");
     const id = crypto.randomUUID();
+    const normalizedHost = normalizeHost(host);
+    const normalizedUser = user.trim();
     const cfg: SessionConfig = {
-      id, name: nickname.trim() || `${user}@${host}:${port}`, host: host.trim(), port, username: user.trim(),
+      id, name: nickname.trim() || `${normalizedUser}@${normalizedHost}:${port}`, host: normalizedHost, port, username: normalizedUser,
       authType: auth,
       password: auth !== "agent" ? pass : undefined,
       keyPath: auth === "key" ? key.trim() : undefined,
@@ -203,19 +209,18 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
     });
   };
 
-  const handleDrop = (groupName: string, targetKey: string) => {
+  const handleDrop = (groupName: string, target: SavedConnection) => {
     if (!dragKey) return;
-    const itemMap = new Map(history.map(s => [keyOf(s), s]));
-    const src = itemMap.get(dragKey);
-    if (!src) return;
+    const src = history.find(s => keyOf(s) === dragKey);
+    if (!src) { setDragKey(null); return; }
     const list = [...(groups.find(([g]) => g === groupName)?.[1] ?? [])];
-    const srcIdx = list.findIndex(s => keyOf(s) === dragKey);
-    const tgtIdx = list.findIndex(s => keyOf(s) === targetKey);
-    if (srcIdx < 0 || tgtIdx < 0 || srcIdx === tgtIdx) return;
+    const srcIdx = list.findIndex(s => s === src);
+    const tgtIdx = list.findIndex(s => s === target);
+    if (srcIdx < 0 || tgtIdx < 0 || srcIdx === tgtIdx) { setDragKey(null); return; }
     const [moved] = list.splice(srcIdx, 1);
     list.splice(tgtIdx, 0, moved);
-    const orderMap = new Map(list.map((s, i) => [keyOf(s), i]));
-    const next = history.map(s => orderMap.has(keyOf(s)) ? { ...s, order: orderMap.get(keyOf(s)) } : s);
+    const orderMap = new Map(list.map((s, i) => [s, i]));
+    const next = history.map(s => orderMap.has(s) ? { ...s, order: orderMap.get(s) } : s);
     onReorder?.(next);
     setDragKey(null);
   };
@@ -329,7 +334,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
                                 onToggleFav={() => toggleFav(s)}
                                 draggable={!search.trim()}
                                 onDragStart={() => setDragKey(keyOf(s))}
-                                onDrop={() => handleDrop(g, keyOf(s))}
+                                onDrop={() => handleDrop(g, s)}
                               />
                             ))}
                           </div>

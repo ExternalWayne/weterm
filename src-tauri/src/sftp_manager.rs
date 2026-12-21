@@ -19,6 +19,11 @@ pub fn fmt_perm(perm: u32) -> String {
     let perm = perm as i32;
     let mut s = String::with_capacity(10);
     let t = match perm & 0o170000 {
+        0o140000 => 's',
+        0o060000 => 'b',
+        0o020000 => 'c',
+        0o010000 => 'p',
+        0o100000 => '-',
         0o040000 => 'd',
         0o120000 => 'l',
         _ => '-',
@@ -26,17 +31,38 @@ pub fn fmt_perm(perm: u32) -> String {
     s.push(t);
     s.push(if perm & 0o400 != 0 { 'r' } else { '-' });
     s.push(if perm & 0o200 != 0 { 'w' } else { '-' });
-    s.push(if perm & 0o100 != 0 { 'x' } else { '-' });
+    let user_exec = perm & 0o100 != 0;
+    let setuid = perm & 0o4000 != 0;
+    s.push(match (user_exec, setuid) {
+        (true, true) => 's',
+        (false, true) => 'S',
+        (true, false) => 'x',
+        (false, false) => '-',
+    });
     s.push(if perm & 0o040 != 0 { 'r' } else { '-' });
     s.push(if perm & 0o020 != 0 { 'w' } else { '-' });
-    s.push(if perm & 0o010 != 0 { 'x' } else { '-' });
+    let group_exec = perm & 0o010 != 0;
+    let setgid = perm & 0o2000 != 0;
+    s.push(match (group_exec, setgid) {
+        (true, true) => 's',
+        (false, true) => 'S',
+        (true, false) => 'x',
+        (false, false) => '-',
+    });
     s.push(if perm & 0o004 != 0 { 'r' } else { '-' });
     s.push(if perm & 0o002 != 0 { 'w' } else { '-' });
-    s.push(if perm & 0o001 != 0 { 'x' } else { '-' });
+    let other_exec = perm & 0o001 != 0;
+    let sticky = perm & 0o1000 != 0;
+    s.push(match (other_exec, sticky) {
+        (true, true) => 't',
+        (false, true) => 'T',
+        (true, false) => 'x',
+        (false, false) => '-',
+    });
     s
 }
 
-fn fmt_time(secs: u64) -> String {
+pub fn fmt_time(secs: u64) -> String {
     let d = UNIX_EPOCH + std::time::Duration::from_secs(secs);
     let since: std::time::Duration = d.duration_since(UNIX_EPOCH).unwrap_or_default();
     let secs_total = since.as_secs();
@@ -83,7 +109,7 @@ fn fmt_time(secs: u64) -> String {
     let day = remaining + 1;
     let hour = (secs_total / 3600) % 24;
     let min = (secs_total / 60) % 60;
-    format!("{:04}-{:02}-{:02} {:02}:{:02}", y, m, day, hour, min)
+    format!("{:04}-{:02}-{:02} {:02}:{:02} UTC", y, m, day, hour, min)
 }
 
 pub fn do_list_files(sftp: &Sftp, path: &str) -> Result<Vec<FileEntry>, String> {
@@ -99,7 +125,16 @@ pub fn do_list_files(sftp: &Sftp, path: &str) -> Result<Vec<FileEntry>, String> 
                 .and_then(|n| n.to_str())
                 .unwrap_or("")
                 .to_string();
-            let perm = stat.perm.unwrap_or(0);
+            // Some SFTP servers omit permission bits in directory listings.
+            // Fall back to stat() so directory entries are not misclassified
+            // as regular files.
+            let target_stat = if stat.perm.is_none() {
+                sftp.stat(&entry_path).ok()
+            } else {
+                None
+            };
+            let effective_stat = target_stat.as_ref().unwrap_or(&stat);
+            let perm = effective_stat.perm.unwrap_or(0);
             let modified = stat.mtime.map(fmt_time).unwrap_or_else(|| "--".into());
             let owner = stat
                 .uid
@@ -112,7 +147,9 @@ pub fn do_list_files(sftp: &Sftp, path: &str) -> Result<Vec<FileEntry>, String> 
 
             // Linked directories remain navigable; retain lstat permissions so
             // recursive transfers/deletion can distinguish links from real folders.
-            let is_dir = if stat.perm.is_none() || perm & 0o170000 == 0o120000 {
+            let is_dir = if stat.perm.is_none() {
+                effective_stat.is_dir()
+            } else if perm & 0o170000 == 0o120000 {
                 sftp.stat(&entry_path)
                     .map(|target| target.is_dir())
                     .unwrap_or(false)
@@ -216,8 +253,10 @@ pub fn do_delete(sftp: &Sftp, path: &str) -> Result<(), String> {
     let stat = sftp
         .lstat(p)
         .map_err(|e| format!("Failed to stat for delete: {}", e))?;
-    if stat.is_dir() {
-        do_delete_dir(sftp, path)?;
+    let is_link = stat.perm.unwrap_or(0) & 0o170000 == 0o120000;
+    if stat.is_dir() && !is_link {
+        let cancel = std::sync::atomic::AtomicBool::new(false);
+        do_delete_dir(sftp, path, &cancel, 0)?;
     } else {
         sftp.unlink(p)
             .map_err(|e| format!("Failed to delete file: {}", e))?;
@@ -225,12 +264,30 @@ pub fn do_delete(sftp: &Sftp, path: &str) -> Result<(), String> {
     Ok(())
 }
 
+const MAX_DELETE_DEPTH: usize = 64;
+
 /// Recursively delete a directory and all its contents via SFTP.
-fn do_delete_dir(sftp: &Sftp, path: &str) -> Result<(), String> {
+fn do_delete_dir(
+    sftp: &Sftp,
+    path: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+    depth: usize,
+) -> Result<(), String> {
+    if depth > MAX_DELETE_DEPTH {
+        return Err(format!(
+            "Directory nesting is too deep to delete safely: {path}"
+        ));
+    }
+    if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
     let entries = sftp
         .readdir(Path::new(path))
         .map_err(|e| format!("Failed to list dir for deletion: {}", e))?;
     for (entry_path, stat) in entries {
+        if cancel.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err("Cancelled".into());
+        }
         let name = entry_path
             .file_name()
             .and_then(|n| n.to_str())
@@ -239,8 +296,9 @@ fn do_delete_dir(sftp: &Sftp, path: &str) -> Result<(), String> {
             continue;
         }
         let full = entry_path.to_string_lossy().to_string();
-        if stat.is_dir() {
-            do_delete_dir(sftp, &full)?;
+        let is_link = stat.perm.unwrap_or(0) & 0o170000 == 0o120000;
+        if stat.is_dir() && !is_link {
+            do_delete_dir(sftp, &full, cancel, depth + 1)?;
         } else {
             sftp.unlink(&entry_path)
                 .map_err(|e| format!("Failed to unlink '{}': {}", full, e))?;
@@ -255,11 +313,11 @@ pub fn do_create_dir(sftp: &Sftp, path: &str) -> Result<(), String> {
     let p = Path::new(path);
     // Stat first — if it already exists at any level, skip that level
     if let Ok(stat) = sftp.lstat(p) {
-        return if stat.is_dir() {
-            Ok(())
-        } else {
-            Err(format!("A file already exists: {path}"))
-        };
+        let is_link = stat.perm.unwrap_or(0) & 0o170000 == 0o120000;
+        if stat.is_dir() || (is_link && sftp.stat(p).map(|t| t.is_dir()).unwrap_or(false)) {
+            return Ok(());
+        }
+        return Err(format!("A file already exists: {path}"));
     }
     // Recursively create parent directories
     if let Some(parent) = p.parent() {
@@ -300,11 +358,22 @@ mod tests {
         assert_eq!(fmt_perm(0o40755), "drwxr-xr-x");
         assert_eq!(fmt_perm(0o100644), "-rw-r--r--");
         assert_eq!(fmt_perm(0o100755), "-rwxr-xr-x");
+        assert_eq!(fmt_perm(0o120777), "lrwxrwxrwx");
+        assert_eq!(fmt_perm(0o104755), "-rwsr-xr-x");
+        assert_eq!(fmt_perm(0o104655), "-rwSr-xr-x");
+        assert_eq!(fmt_perm(0o102755), "-rwxr-sr-x");
+        assert_eq!(fmt_perm(0o102645), "-rw-r-Sr-x");
+        assert_eq!(fmt_perm(0o41777), "drwxrwxrwt");
+        assert_eq!(fmt_perm(0o41644), "drw-r--r-T");
+        assert_eq!(fmt_perm(0o060644), "brw-r--r--");
+        assert_eq!(fmt_perm(0o020644), "crw-r--r--");
+        assert_eq!(fmt_perm(0o010644), "prw-r--r--");
+        assert_eq!(fmt_perm(0o140644), "srw-r--r--");
     }
 
     #[test]
     fn formats_mtime() {
         // 2025-07-30 12:00:00 UTC
-        assert_eq!(fmt_time(1_753_876_800), "2025-07-30 12:00");
+        assert_eq!(fmt_time(1_753_876_800), "2025-07-30 12:00 UTC");
     }
 }

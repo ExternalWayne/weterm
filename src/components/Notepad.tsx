@@ -20,6 +20,8 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
   const [saving, setSaving] = useState(false);
   const [saved, setSaved] = useState(true);
   const [ready, setReady] = useState(false);
+  const [loadError, setLoadError] = useState("");
+  const [reloadKey, setReloadKey] = useState(0);
   const [dragOver, setDragOver] = useState(false);
   const [renaming, setRenaming] = useState(false);
   const [renameName, setRenameName] = useState("");
@@ -66,6 +68,7 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
   useEffect(() => {
     let disposed = false;
     setReady(false);
+    setLoadError("");
     (async () => {
       await flush();
       const list = await invoke<NotepadFileInfo[]>("list_notepad_files", { dirPath: savePath });
@@ -75,10 +78,18 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
       const draft = localStorage.getItem(draftKey(savePath, last));
       const name = draft !== null || list.some(f => f.name === last) ? last : list[0]?.name || "notes.txt";
       const text = draft ?? await invoke<string>("load_notepad", { dirPath: savePath, fileName: name });
-      if (!disposed) selectNote(savePath, name, text, draft !== null);
-    })().catch(e => { if (!disposed) showToast(`Cannot load notes: ${e}`); });
+      if (!disposed) {
+        setLoadError("");
+        selectNote(savePath, name, text, draft !== null);
+      }
+    })().catch(e => {
+      if (!disposed) {
+        setLoadError(String(e));
+        showToast(`Cannot load notes: ${e}`);
+      }
+    });
     return () => { disposed = true; void flush().catch(e => showToast(`Notes remain in a recovery draft: ${e}`)); };
-  }, [savePath, flush, selectNote]);
+  }, [savePath, flush, selectNote, reloadKey]);
 
   const changeContent = useCallback((text: string) => {
     const note = { ...noteRef.current, text, revision: noteRef.current.revision + 1, dirty: true };
@@ -229,6 +240,12 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
         <button onClick={handleSave} title="Save to Weterm notepad" className="icon-btn"><Save size={14} /></button>
         <button onClick={handleSaveAs} title="Export to a file on your Mac" className="icon-btn"><Download size={14} /></button>
       </div>
+      {loadError && (
+        <div className="fb-error" role="alert">
+          Cannot load notes: {loadError}
+          <button className="btn btn-sm btn-ghost" onClick={() => setReloadKey(k => k + 1)}>Retry</button>
+        </div>
+      )}
 
       {/* File list dropdown */}
       <SpringSurface show={showFiles} className="np-file-list">

@@ -26,7 +26,7 @@ import ToastHost from "./components/ToastHost";
 import { progressStore, type ProgressData } from "./progressStore";
 import { showToast } from "./toastStore";
 import { Modal, useLast } from "./ui/spring";
-import { connectionKey, uniqueFileName, shellQuote, parseTheme, COLOR_KEYS } from "./logic";
+import { connectionKey, uniqueFileName, shellQuote, parseTheme, COLOR_KEYS, normalizeHost } from "./logic";
 import "./App.css";
 
 const RecapPanel = lazy(() => import("./components/RecapPanel"));
@@ -50,10 +50,21 @@ interface TransferCompleteEvent {
   id: string; success: boolean; error: string;
 }
 
+function parseHostKey(hostKey: string): { username: string; host: string; port: number } | null {
+  const at = hostKey.lastIndexOf("@");
+  if (at < 0) return null;
+  const username = hostKey.slice(0, at);
+  const rest = hostKey.slice(at + 1);
+  const colon = rest.lastIndexOf(":");
+  if (colon <= 0) return { username, host: rest, port: 22 };
+  const port = Number(rest.slice(colon + 1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { username, host: rest, port: 22 };
+  return { username, host: rest.slice(0, colon), port };
+}
+
 export default function App() {
   const [sessions, setSessions] = useState<Map<string, SessionConfig>>(new Map());
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [localPath, setLocalPath] = useState("~/Desktop");
   const [history, setHistory] = useState<SavedConnection[]>([]);
   const [editor, setEditor] = useState<{ sessionId: string; path: string; name: string } | null>(null);
   const editorDirtyRef = useRef(false);
@@ -84,10 +95,18 @@ export default function App() {
   // ── Recap recording state ──
   interface RecapEvent { t: number; d: string; type: "output" | "input"; }
   const [recording, setRecording] = useState<{ sessionId: string; sessionName: string; startedAt: number; events: RecapEvent[] } | null>(null);
+  const [recordingTick, setRecordingTick] = useState(0);
   const [showRecap, setShowRecap] = useState(false);
   const recordingRef = useRef(recording);
   const recordingStoppingRef = useRef(false);
   recordingRef.current = recording;
+  useEffect(() => {
+    const startedAt = recording?.startedAt;
+    if (!startedAt) { setRecordingTick(0); return; }
+    setRecordingTick(Date.now());
+    const timer = setInterval(() => setRecordingTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [recording?.startedAt]);
 
   // ── Multi-line paste confirmation ──
   const [pendingPaste, setPendingPaste] = useState<{ text: string; resolve: (ok: boolean) => void } | null>(null);
@@ -154,9 +173,9 @@ export default function App() {
     maxSavedEntries: 10000, maxDisplayEntries: 50,
     showCpu: true, showMem: true, showLoginTime: true, showDuration: true,
     statusStyle: "text",
-    theme: "dark",
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
-    uiFontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
+    theme: "light",
+    fontFamily: "MiSans",
+    uiFontFamily: "MiSans",
     terminalFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
     notepadFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
     terminalFontSize: 13, uiFontSize: 13, notepadFontSize: 11,
@@ -185,12 +204,6 @@ export default function App() {
       .slice(0, settings.maxDisplayEntries);
   }, [sessionStates, activeId, settings.maxDisplayEntries]);
 
-  // Filter active transfers to current session
-  const sessionTransfers = useMemo(() =>
-    transfers,
-    [transfers, activeId]
-  );
-
   // Terminal refs (per-session) for pasting text from activity log / drag-drop
   const terminalRef = useRef<SshTerminalHandle>(null);
   const terminalRefs = useRef<Record<string, SshTerminalHandle | null>>({});
@@ -208,6 +221,11 @@ export default function App() {
   const bottomRemotePath = bottomConn.type === "remote"
     ? (sessionStates[bottomConn.sessionId]?.remotePath ?? "/")
     : "";
+  const taskSessionId = activeId ?? (bottomConn.type === "remote" ? bottomConn.sessionId : null);
+  const sessionTransfers = useMemo(() =>
+    taskSessionId ? transfers.filter(t => t.sessionId === taskSessionId) : [],
+    [transfers, taskSessionId]
+  );
 
   // Sessions shown as terminal tabs/panes (bottom-panel-only session is hidden)
   const visibleSessions = useMemo(() =>
@@ -238,15 +256,14 @@ export default function App() {
 
   // Save activity history whenever entries change and we have a host key
   const saveActivityToHost = useCallback((entries: ActivityEntry[], hostKey: string) => {
-    const atIdx = hostKey.lastIndexOf("@");
-    if (atIdx < 0) return;
-    const username = hostKey.slice(0, atIdx);
-    const host = hostKey.slice(atIdx + 1);
+    const parsed = parseHostKey(hostKey);
+    if (!parsed) return;
+    const { username, host, port } = parsed;
     const data: ActivityEntryData[] = entries.map(e => ({
       id: e.id, type: e.type, timestamp: e.timestamp, detail: e.detail,
     }));
     const basePath = settingsRef.current.activitySavePath || "~/.weterm/activity";
-    invoke("save_activity_history", { basePath, host, username, entries: data }).catch(() => {});
+    invoke("save_activity_history", { basePath, host, username, port, entries: data }).catch(() => {});
   }, []);
 
   const handleSaveSettings = useCallback(async (s: AppSettings) => {
@@ -259,12 +276,11 @@ export default function App() {
     handleSaveSettings(DEFAULT_SETTINGS);
     // Reset CSS variables to defaults
     document.documentElement.removeAttribute("data-theme");
-    document.documentElement.setAttribute("data-theme", "dark");
+    document.documentElement.setAttribute("data-theme", "light");
   }, [handleSaveSettings]);
 
   // Load initial data
   useEffect(() => {
-    invoke<string>("get_home_dir").then(h => setLocalPath(h + "/Desktop")).catch(() => {});
     invoke<SavedConnection[]>("load_connections").then(h => { historyRef.current = h; setHistory(h); }).catch(e => showToast(`Cannot load saved connections: ${e}`));
     invoke<AppSettings>("load_settings").then(s => setSettings({ ...DEFAULT_SETTINGS, ...s })).catch(() => {});
     invoke<CustomCommand[]>("load_custom_commands").then(cmds => {
@@ -675,6 +691,8 @@ export default function App() {
   }, []);
 
   const handleConnect = useCallback(async (config: SessionConfig, setActive = true) => {
+    const normalizedHost = normalizeHost(config.host);
+    if (normalizedHost !== config.host) config = { ...config, host: normalizedHost };
     const homePath = await invoke<string>("ssh_connect", {
       id: config.id, host: config.host, port: config.port,
       username: config.username,
@@ -682,7 +700,7 @@ export default function App() {
       keyPath: config.authType === "key" ? config.keyPath : null,
     });
     const now = Date.now();
-    const hostKey = `${config.username}@${config.host}`;
+    const hostKey = `${config.username}@${config.host}:${config.port}`;
 
     setSessions(prev => new Map(prev).set(config.id, config));
 
@@ -713,7 +731,7 @@ export default function App() {
 
     // Per-host activity history: load previous commands/transfers for this host
     try {
-      const prevData: ActivityEntryData[] = await invoke("load_activity_history", { basePath: settingsRef.current.activitySavePath || "~/.weterm/activity", host: config.host, username: config.username });
+      const prevData: ActivityEntryData[] = await invoke("load_activity_history", { basePath: settingsRef.current.activitySavePath || "~/.weterm/activity", host: config.host, username: config.username, port: config.port });
       if (prevData.length > 0) {
         const maxSaved = settingsRef.current.maxSavedEntries;
         const loaded = prevData.map(e => ({ ...e, type: e.type as ActivityEntry["type"] })) as ActivityEntry[];
@@ -743,7 +761,7 @@ export default function App() {
       keyPath: config.authType === "key" ? config.keyPath : undefined,
       hasKeychainSecret,
       group: config.group?.trim() || existing?.group,
-      favorite: existing?.favorite,
+      favorite: config.favorite ?? existing?.favorite,
       order: existing?.order,
       lastUsed: Date.now(),
     };
@@ -757,17 +775,19 @@ export default function App() {
   // Update a saved connection (edit nickname, password, host, etc.)
   const handleUpdateConnection = useCallback(async (old: SavedConnection, updated: SavedConnection, newPassword?: string) => {
     if (connectionKey(old) !== connectionKey(updated) && historyRef.current.some(h => connectionKey(h) === connectionKey(updated))) throw new Error("This connection already exists");
+    const authChanged = old.authType !== updated.authType;
     let password = newPassword;
-    if (!password && updated.authType !== "agent" && old.hasKeychainSecret && connectionKey(old) !== connectionKey(updated)) {
+    if (!password && updated.authType !== "agent" && old.hasKeychainSecret && connectionKey(old) !== connectionKey(updated) && !authChanged) {
       password = await invoke<string>("keychain_get", { username: old.username, host: old.host, port: old.port });
     }
     if (password) await invoke("keychain_save", { username: updated.username, host: updated.host, port: updated.port, password });
-    const saved = { ...updated, hasKeychainSecret: updated.authType !== "agent" && (!!password || !!old.hasKeychainSecret) };
+    const keepOldSecret = !authChanged && old.authType !== "agent" && !!old.hasKeychainSecret;
+    const saved = { ...updated, hasKeychainSecret: updated.authType !== "agent" && (!!password || keepOldSecret) };
     await updateSavedConnections(current => {
       if (connectionKey(old) !== connectionKey(updated) && current.some(h => connectionKey(h) === connectionKey(updated))) throw new Error("This connection already exists");
       return current.map(h => connectionKey(h) === connectionKey(old) ? saved : h);
     });
-    if (old.hasKeychainSecret && (connectionKey(old) !== connectionKey(updated) || updated.authType === "agent")) {
+    if (old.hasKeychainSecret && (connectionKey(old) !== connectionKey(updated) || updated.authType === "agent" || (authChanged && !password))) {
       invoke("keychain_delete", { username: old.username, host: old.host, port: old.port }).catch(e => showToast(String(e)));
     }
   }, [updateSavedConnections]);
@@ -867,9 +887,17 @@ export default function App() {
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
+    const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
-      if (!mod || e.defaultPrevented || document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      if (e.defaultPrevented || e.shiftKey || e.altKey) return;
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
+      if (!mod) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        if (target.closest("input, textarea, select, [contenteditable='true'], .xterm")) return;
+        if (target.isContentEditable) return;
+      }
 
       // Cmd+, → open settings
       if (e.key === ",") { e.preventDefault(); setShowSettings(true); return; }
@@ -1005,10 +1033,18 @@ export default function App() {
     if (!remoteClipboard || !activeId) return;
     if (remoteClipboard.sessionId !== activeId) { showToast("Use Transfer to copy between servers"); return; }
     try {
+      const normalize = (p: string) => {
+        const collapsed = p.replace(/\/+/g, "/");
+        return collapsed.length > 1 ? collapsed.replace(/\/+$/, "") : collapsed;
+      };
       const files = await invoke<FileEntry[]>("sftp_list_files", { id: activeId, path: remotePath });
       const name = uniqueFileName(remoteClipboard.name, new Set(files.map(f => f.name)), remoteClipboard.isDir);
-      const dest = remotePath.replace(/\/+$/, "") + "/" + name;
-      if (remoteClipboard.isDir && dest.startsWith(remoteClipboard.path.replace(/\/+$/, "") + "/")) throw new Error("Cannot copy a folder inside itself");
+      const destDir = normalize(remotePath);
+      const dest = destDir === "/" ? `/${name}` : `${destDir}/${name}`;
+      const srcPath = normalize(remoteClipboard.path);
+      if (remoteClipboard.isDir && srcPath !== "/" && (dest === srcPath || dest.startsWith(srcPath + "/"))) {
+        throw new Error("Cannot copy a folder inside itself");
+      }
       await invoke("ssh_execute", { id: activeId, command: `cp -R ${shellQuote(remoteClipboard.path)} ${shellQuote(dest)}` });
       setRefreshKey(k => k + 1);
     } catch (e) { showToast(String(e)); }
@@ -1400,7 +1436,7 @@ export default function App() {
     addTransfer({
       id: tid, name: crossName, direction: "download",
       written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
-      srcPath: srcPath, dstPath: remoteDest, crossDir,
+      srcPath: srcPath, dstPath: remoteDest, crossDir, sessionId: srcSessionId,
     });
     logActivity("download", `${srcPath} → ${remoteDest} (via temp)`);
     // Show as waiting briefly, then start
@@ -1457,7 +1493,7 @@ export default function App() {
       addTransfer({
         id: tid, name: `${f.path} → ${bottomRemotePath}/${safeName} (via ${targetName})`,
         direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
-        srcPath: f.path, dstPath: bottomRemotePath + "/" + safeName, crossDir: "to-bottom",
+        srcPath: f.path, dstPath: bottomRemotePath + "/" + safeName, crossDir: "to-bottom", sessionId: activeId,
       });
       logActivity("download", `${f.path} → ${bottomRemotePath}/${safeName} (via temp)`);
       pending.push({ file: f, tid, safeName });
@@ -1508,7 +1544,7 @@ export default function App() {
       addTransfer({
         id: tid, name: `${f.path} → ${remotePath}/${safeName} (via ${targetName})`,
         direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
-        srcPath: f.path, dstPath: remotePath + "/" + safeName, crossDir: "to-top" as const,
+        srcPath: f.path, dstPath: remotePath + "/" + safeName, crossDir: "to-top" as const, sessionId: bottomConn.sessionId,
       });
       logActivity("download", `${f.path} → ${remotePath}/${safeName} (via temp)`);
       pending.push({ file: f, tid, safeName });
@@ -1589,10 +1625,14 @@ export default function App() {
     (window as any).__weterm_last_ext_paths = { key, time: Date.now() };
 
     const items: FileEntry[] = [];
-    for (const fpath of paths) {
+    for (const rawPath of paths) {
       try {
-        const parent = fpath.substring(0, fpath.lastIndexOf('/')) || '/';
-        const fname = fpath.substring(fpath.lastIndexOf('/') + 1);
+        const fpath = rawPath.replace(/\/+$/, "") || "/";
+        if (fpath === "/") continue;
+        const slash = fpath.lastIndexOf("/");
+        const parent = slash > 0 ? fpath.slice(0, slash) : "/";
+        const fname = fpath.slice(slash + 1);
+        if (!fname) continue;
         const dirFiles = await invoke<FileEntry[]>("local_list_files", { path: parent });
         const found = dirFiles.find((f: FileEntry) => f.name === fname);
         if (found) items.push(found);
@@ -1766,6 +1806,8 @@ export default function App() {
     };
     const clearDrag = () => {
       (window as any).__weterm_custom_drag = null;
+      delete (window as any).__weterm_drag;
+      (window as any).__weterm_pending_download = null;
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
       document.body.style.webkitUserSelect = "";
@@ -1959,7 +2001,13 @@ export default function App() {
           className={`term-pane-body ${termDragOver ? "drag-over" : ""}`}
           data-drop-zone="terminal"
           onDragEnter={e => { e.preventDefault(); setTermDragOver(true); }}
-          onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }}
+          onDragOver={e => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+            let raw = "";
+            try { raw = e.dataTransfer.getData("text/plain"); } catch { /* WKWebView may block getData */ }
+            if (raw) dragDataRef.current = raw;
+          }}
           onDragLeave={e => {
             if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
               setTermDragOver(false);
@@ -1970,20 +2018,22 @@ export default function App() {
             e.preventDefault();
             let raw = "";
             try { raw = e.dataTransfer.getData("text/plain"); } catch { /* WKWebView may block getData */ }
-            raw = raw || (window as any).__weterm_drag?.raw || "";
-            let data: any = null;
-            if (raw?.startsWith("weterm:")) {
-              try { data = JSON.parse(raw.slice(7)); } catch {}
-            } else if (raw?.startsWith("weterm-batch:")) {
-              try { const arr = JSON.parse(raw.slice("weterm-batch:".length)); data = arr[0]; } catch {}
+            if (!raw) raw = dragDataRef.current || "";
+            dragDataRef.current = null;
+            let payload: any[] = [];
+            if (raw.startsWith("weterm-batch:")) {
+              try { const arr = JSON.parse(raw.slice("weterm-batch:".length)); if (Array.isArray(arr)) payload = arr; } catch {}
+            } else if (raw.startsWith("weterm:")) {
+              try { const item = JSON.parse(raw.slice(7)); if (item) payload = [item]; } catch {}
             }
-            if (!data && (window as any).__weterm_drag) {
+            if (!payload.length && (window as any).__weterm_drag) {
               const d = (window as any).__weterm_drag;
-              data = Array.isArray(d) ? d[0] : d;
+              payload = Array.isArray(d) ? d : d?.path ? [d] : [];
             }
-            if (data?.path) {
-              terminalRefs.current[s.id]?.pasteText(shellQuote(data.path) + " ");
-            }
+            delete (window as any).__weterm_drag;
+            (window as any).__weterm_pending_download = null;
+            const paths = payload.map((f: any) => f?.path).filter((p: unknown): p is string => typeof p === "string" && p.length > 0);
+            if (paths.length) terminalRefs.current[s.id]?.pasteText(paths.map(p => shellQuote(p)).join(" ") + " ");
           }}
         >
           <SshTerminal
@@ -2030,13 +2080,10 @@ export default function App() {
         <div className="sidebar" ref={sidebarRef} style={{ width: sidebarWidth }}>
           {/* ── Top panel (drives terminal) ── */}
           <div className="sidebar-section" style={remoteHeight !== null ? { flex: `0 0 ${remoteHeight}px` } : { flex: 1 }}>
-            <div className="sidebar-section-header cp-header" title="Click to change connection" onClick={() => setPickerPanel("top")} style={{flexDirection:"column",alignItems:"stretch",gap:2,padding:"4px 8px"}}>
+            <div className="sidebar-section-header cp-header" title="Click to change connection" onClick={() => setPickerPanel("top")}>
               <div className="cp-header-row1">
                 <span className="cp-header-dot cp-dot-top" data-connected={!!activeSession} />
                 <span className="cp-header-text-top">{activeSession ? `${activeSession.username}@${activeSession.host}` : "Remote (None)"}</span>
-              </div>
-              <div className="cp-header-row2" onClick={e => { e.stopPropagation(); navigator.clipboard.writeText(activeSession ? remotePath : localPath); }}>
-                {activeSession ? remotePath : localPath}
               </div>
             </div>
             <div
@@ -2058,7 +2105,7 @@ export default function App() {
 
           {/* ── Bottom panel (independent connection) ── */}
           <div className="sidebar-section" style={{ flex: 1 }}>
-            <div className="sidebar-section-header cp-header" title="Click to change connection" onClick={() => setPickerPanel("bottom")} style={{flexDirection:"column",alignItems:"stretch",gap:2,padding:"4px 8px"}}>
+            <div className="sidebar-section-header cp-header" title="Click to change connection" onClick={() => setPickerPanel("bottom")}>
               <div className="cp-header-row1">
                 <span className="cp-header-dot cp-dot-bottom" data-connected={bottomConn.type === "remote"} />
                 <span className="cp-header-text-bottom">
@@ -2066,9 +2113,6 @@ export default function App() {
                     ? (() => { const s = sessions.get(bottomConn.sessionId); return s ? `${s.username}@${s.host}` : "Remote (None)"; })()
                     : "Local Files"}
                 </span>
-              </div>
-              <div className="cp-header-row2" onClick={e => { e.stopPropagation(); navigator.clipboard.writeText(bottomConn.type === "remote" ? bottomRemotePath : bottomLocalPath); }}>
-                {bottomConn.type === "remote" ? bottomRemotePath : bottomLocalPath}
               </div>
             </div>
             <div
@@ -2116,7 +2160,7 @@ export default function App() {
                   <>
                     <span className="rec-dot" />
                     <span className="rec-label">REC</span>
-                    <span className="rec-time">{Math.floor((Date.now() - recording.startedAt) / 1000)}s</span>
+                    <span className="rec-time">{Math.max(0, Math.floor((Math.max(recordingTick, recording.startedAt) - recording.startedAt) / 1000))}s</span>
                     <button className="btn btn-sm btn-danger rec-btn-start" onClick={stopRecording} title="Stop recording"><Square size={12} /> Stop</button>
                   </>
                 ) : (
@@ -2156,7 +2200,7 @@ export default function App() {
                       onDoubleClick={() => handlePickerReconnect(conn)}
                       title={`Double-click to connect to ${conn.username}@${conn.host}`}
                     >
-                      <span className="wh-dot">●</span>
+                      <span className="wh-cover" aria-hidden="true">{(conn.name || conn.host || "?").trim().slice(0, 1).toUpperCase()}</span>
                       <span><b>{conn.name}</b><small>{conn.username}@{conn.host}:{conn.port}</small></span>
                     </div>
                   ))}

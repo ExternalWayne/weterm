@@ -40,8 +40,7 @@ export default function NamePromptModal({
     if (!show) return;
     inputRef.current?.focus();
     inputRef.current?.select();
-
-  }, [show, onClose]);
+  }, [show]);
 
   const submit = async () => {
     const v = value.trim();

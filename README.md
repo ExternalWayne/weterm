@@ -1,5 +1,5 @@
-> 1.0.3: [Audit and limitations](AUDIT-1.0.3.md) | [Regression tests](tests/README.md)
-> Releases: [Download Weterm 1.0.3](https://github.com/ExternalWayne/weterm/releases/tag/v1.0.3). Apple Silicon and Intel DMGs also in releases/. Ad-hoc signed; not notarized. No universal DMG in this release.
+> 1.0.4: [Audit and limitations](AUDIT-1.0.4.md) | [Regression tests](tests/README.md) | [Release notes](releases/NOTES-1.0.4.md)
+> Releases: [Apple Silicon DMG](releases/Weterm_1.0.4_aarch64.dmg) · [Intel DMG](releases/Weterm_1.0.4_x86_64.dmg) · [SHA-256](releases/SHA256SUMS-1.0.4.txt). Ad-hoc signed; not notarized. No universal DMG in this release.
 
 # Weterm — macOS SSH/SFTP Client
 
@@ -13,7 +13,7 @@
 </p>
 
 <p align="center">
-  Version 1.0.3 · Νείλος (Nile) · © 2025 Benz lau · weterm@foxmail.com
+  Version 1.0.4 · Νείλος (Nile) · © 2025 Benz lau · weterm@foxmail.com
 </p>
 
 ---
@@ -56,8 +56,8 @@
 
 | 版本 / Version | 适用芯片 / Architecture | 大小 / Size | 说明 / Notes |
 |---|---|---|---|
-| `Weterm_1.0.3_aarch64.dmg` | Apple Silicon (M1/M2/M3/M4) | 6.6 MB | 原生 ARM64 / Native ARM64 |
-| `Weterm_1.0.3_x86_64.dmg` | Intel Mac | 6.8 MB | 原生 Intel / Native Intel |
+| `Weterm_1.0.4_aarch64.dmg` | Apple Silicon (M1/M2/M3/M4) | 10 MB | 原生 ARM64 / Native ARM64 |
+| `Weterm_1.0.4_x86_64.dmg` | Intel Mac | 11 MB | 原生 Intel / Native Intel |
 
 ### 系统要求 / System Requirements
 
@@ -99,7 +99,7 @@
 > If you see "Weterm cannot be opened" or "is damaged and can't be opened", run this in Terminal and try again:
 >
 > ```bash
-> xattr -d com.apple.quarantine /Applications/WeTerm.app
+> xattr -d com.apple.quarantine /Applications/Weterm.app
 > ```
 
 ---
@@ -477,12 +477,12 @@ Click the Weterm icon in the top-left corner → **⚙ Settings** to open the Se
 
 | 设置 / Setting | 说明 / Description |
 |---|---|
-| **UI 字体 / UI Font** | 界面字体，默认使用 Apple 系统字体（SF Pro Text） / UI font, defaults to Apple system font (SF Pro Text) |
+| **UI 字体 / UI Font** | 界面字体，默认使用 MiSans / UI font, defaults to MiSans |
 | **UI 字号 / UI Font Size** | 界面文字大小 / UI text size |
 | **终端字体 / Terminal Font** | 终端字体，默认使用 SF Mono / Terminal font, defaults to SF Mono |
 | **终端字号 / Terminal Font Size** | 终端文字大小 / Terminal text size |
-| **↺ Reset Fonts to Defaults** | 一键恢复所有字体为系统默认 / One-click reset all fonts to system defaults |
-| **主题 / Theme** | 明色 / 暗色 / 跟随系统 / Light / Dark / Follow System |
+| **↺ Reset Fonts to Defaults** | 一键恢复默认字体（MiSans UI 字体 + 系统等宽字体）/ One-click reset fonts to defaults (MiSans UI font + system mono fonts) |
+| **主题 / Theme** | 明色 / 暗色 / 跟随系统 / Light / Dark / Follow System（默认浅色 / Light by default） |
 
 ### 功能设置 / Functionality
 
@@ -554,8 +554,15 @@ Weterm/
 │       ├── ssh_manager.rs        # SSH 连接和传输管理 / SSH connection & transfer management
 │       └── sftp_manager.rs       # SFTP 操作实现 / SFTP operation implementation
 └── public/                       # 静态资源 / Static assets
+    ├── fonts/MiSans-LICENSE.txt  # MiSans 字体版权与许可说明 / MiSans font license
     └── weterm-blink.gif          # 应用图标 / App icon
 ```
+
+### 字体版权 / Font Attribution
+
+Weterm 界面默认使用 **MiSans** 字体（Regular 400 / Semibold 650）。MiSans 由小米设计开发，版权归小米所有，依据《MiSans 字体知识产权许可协议》使用；MiSans 为全球免费商用字体。详见 `public/fonts/MiSans-LICENSE.txt` 或官方页面 <https://hyperos.mi.com/font/zh/>。
+
+Weterm uses **MiSans** as its default UI font. MiSans is designed and developed by Xiaomi; copyright © Xiaomi. It is used under the MiSans Font Intellectual Property License and is free for global commercial use. See `public/fonts/MiSans-LICENSE.txt` or <https://hyperos.mi.com/font/zh/>.
 
 ---
 
@@ -610,5 +617,5 @@ npm run tauri build
 ---
 
 <p align="center">
-  <sub>Weterm v1.0.3 · Νείλος · Built with Tauri v2 + React 19 · © 2025 Benz lau</sub>
+  <sub>Weterm v1.0.4 · Νείλος · Built with Tauri v2 + React 19 · © 2025 Benz lau</sub>
 </p>

@@ -90,6 +90,7 @@ pub struct ManagedConnection {
     pub session: Session,
     pub channel: Option<Channel>,
     pending_utf8: Vec<u8>,
+    pending_error: Option<String>,
 }
 
 impl ManagedConnection {
@@ -142,7 +143,13 @@ impl ManagedConnection {
         self.session.set_blocking(true);
         let output = decode_utf8(&mut self.pending_utf8, ch.eof());
         if !output.is_empty() {
+            if let Some(error) = error {
+                self.pending_error = Some(format!("Read: {error}"));
+            }
             return Ok(output);
+        }
+        if let Some(error) = self.pending_error.take() {
+            return Err(error);
         }
         if let Some(error) = error {
             return Err(format!("Read: {error}"));
@@ -158,14 +165,60 @@ pub struct SshManager {
     connections: HashMap<String, Arc<Mutex<ManagedConnection>>>,
 }
 
+fn open_authenticated_session(
+    host: &str,
+    port: u16,
+    username: &str,
+    password: Option<&str>,
+    key_path: Option<&str>,
+) -> Result<Session, String> {
+    let tcp = connect_tcp(host, port)?;
+    let mut session = Session::new().map_err(|e| e.to_string())?;
+    session.set_tcp_stream(tcp);
+    session.set_timeout(SSH_TIMEOUT_MS);
+    session
+        .handshake()
+        .map_err(|e| format!("Handshake: {e}"))?;
+    verify_host_key(&session, host, port)?;
+    if let Some(k) = key_path {
+        let expanded = super::resolve_tilde(k);
+        session
+            .userauth_pubkey_file(username, None, Path::new(&expanded), password)
+            .map_err(|e| format!("Private key authentication: {e}"))?;
+    } else if let Some(p) = password {
+        session
+            .userauth_password(username, p)
+            .map_err(|e| format!("Password authentication: {e}"))?;
+    } else {
+        session
+            .userauth_agent(username)
+            .map_err(|e| format!("SSH agent: {e}"))?;
+    }
+    if !session.authenticated() {
+        return Err("SSH authentication failed".into());
+    }
+    Ok(session)
+}
+
 /// Dedicated SSH session purely for SFTP transfers — owns its own TCP connection.
 /// Because the main session is used for terminal I/O, transfers on a separate
 /// connection never block typing or terminal output.
 pub struct SftpSession {
+    // Kept for teardown in integration tests; the SFTP subsystem owns its own
+    // reference to the underlying session.
+    #[allow(dead_code)]
     session: Session,
     // One persistent subsystem and one operation lock per TCP connection.
     // libssh2 call-level locks do not protect multi-call protocol operations.
     sftp: Mutex<Sftp>,
+    // Commands (cp/monitoring) use a lazily-created independent SSH session so
+    // a long-running command can never hold the SFTP operation lock.
+    exec_session: Mutex<Option<Session>>,
+    host: String,
+    port: u16,
+    username: String,
+    password: Option<String>,
+    key_path: Option<String>,
 }
 
 impl SftpSession {
@@ -176,43 +229,53 @@ impl SftpSession {
         password: Option<&str>,
         key_path: Option<&str>,
     ) -> Result<Self, String> {
-        let tcp = connect_tcp(host, port).map_err(|e| format!("SFTP {}", e))?;
-        let mut session = Session::new().map_err(|e| e.to_string())?;
-        session.set_tcp_stream(tcp);
-        session.set_timeout(SSH_TIMEOUT_MS);
-        session
-            .handshake()
-            .map_err(|e| format!("SFTP handshake: {}", e))?;
-        verify_host_key(&session, host, port)?;
-        if let Some(k) = key_path {
-            let expanded = super::resolve_tilde(k);
-            session
-                .userauth_pubkey_file(username, None, Path::new(&expanded), password)
-                .map_err(|e| format!("Private key authentication: {e}"))?;
-        } else if let Some(p) = password {
-            session
-                .userauth_password(username, p)
-                .map_err(|e| format!("Password authentication: {e}"))?;
-        } else {
-            session
-                .userauth_agent(username)
-                .map_err(|e| format!("SSH agent: {e}"))?;
-        }
-        if !session.authenticated() {
-            return Err("SFTP auth failed".into());
-        }
+        let session = open_authenticated_session(host, port, username, password, key_path)
+            .map_err(|e| format!("SFTP {e}"))?;
         let sftp = session.sftp().map_err(|e| {
             format!("Cannot start SFTP subsystem: {e}. Check that SFTP is enabled on the server.")
         })?;
         Ok(SftpSession {
             session,
             sftp: Mutex::new(sftp),
+            exec_session: Mutex::new(None),
+            host: host.to_string(),
+            port,
+            username: username.to_string(),
+            password: password.map(str::to_string),
+            key_path: key_path.map(str::to_string),
         })
     }
 
     pub fn execute(&self, command: &str) -> Result<String, String> {
-        let _operation = self.sftp.lock().map_err(|e| e.to_string())?;
-        run_command(&self.session, command)
+        let mut guard = self
+            .exec_session
+            .lock()
+            .map_err(|e| format!("Exec session lock: {e}"))?;
+        if guard.is_none() {
+            let session = open_authenticated_session(
+                &self.host,
+                self.port,
+                &self.username,
+                self.password.as_deref(),
+                self.key_path.as_deref(),
+            )
+            .map_err(|e| format!("Exec {e}"))?;
+            *guard = Some(session);
+        }
+        let result = run_command(
+            guard.as_ref().expect("exec session initialized above"),
+            command,
+        );
+        match result {
+            Ok(output) => Ok(output),
+            Err(CommandFailure::Status(error)) => Err(error),
+            Err(CommandFailure::Transport(error)) => {
+                // Drop a broken or timed-out command session so the next
+                // request reconnects instead of reusing a wedged connection.
+                *guard = None;
+                Err(error)
+            }
+        }
     }
 
     fn transfer_sftp(&self, cancel: &AtomicBool) -> Result<MutexGuard<'_, Sftp>, String> {
@@ -265,15 +328,6 @@ impl TransferManager {
             .ok_or_else(|| "No SFTP session".to_string())
     }
 
-    pub fn download_file_only(
-        sess: &SftpSession,
-        remote: &str,
-        local: &str,
-    ) -> Result<u64, String> {
-        let sftp = sess.sftp()?;
-        download_one(&sftp, remote, local, &AtomicBool::new(false), |_| {})
-    }
-
     pub fn download(
         sess: &SftpSession,
         remote: &str,
@@ -301,7 +355,13 @@ impl TransferManager {
             .size
             .unwrap_or(0);
         let mut progress = Progress::new(app, transfer_id, total);
-        let written = download_one(&sftp, remote, local, cancel, |n| progress.update(n, false))?;
+        let written = download_one(
+            &sftp,
+            remote,
+            Path::new(local),
+            cancel,
+            |n| progress.update(n, false),
+        )?;
         progress.update(written, true);
         Ok(written)
     }
@@ -382,12 +442,12 @@ impl TransferManager {
 fn download_one(
     sftp: &Sftp,
     remote: &str,
-    local: &str,
+    local: &Path,
     cancel: &AtomicBool,
     progress: impl FnMut(u64),
 ) -> Result<u64, String> {
     let mut reader = sftp.open(Path::new(remote)).map_err(|e| e.to_string())?;
-    let mut replacement = super::file_ops::LocalReplacement::new(Path::new(local))?;
+    let mut replacement = super::file_ops::LocalReplacement::new(local)?;
     let written =
         super::file_ops::copy_cancelled(&mut reader, &mut replacement.file, cancel, progress)?;
     if cancel.load(Ordering::Relaxed) {
@@ -438,31 +498,26 @@ fn upload_one_with_mode(
     {
         return Err("Refusing to replace a symbolic link. Open its target instead.".into());
     }
+    let temp_mode = source_mode
+        .map(|m| ((m & 0o777) | 0o600) as i32)
+        .unwrap_or(0o644);
     let mut writer = sftp
         .open_mode(
             &temp,
             OpenFlags::WRITE | OpenFlags::CREATE | OpenFlags::EXCLUSIVE,
-            0o644,
+            temp_mode,
             OpenType::File,
         )
         .map_err(|e| e.to_string())?;
     let result = (|| {
         let written = super::file_ops::copy_cancelled(reader, &mut writer, cancel, progress)?;
-        if let Some(mut stat) = existing {
-            if let Some(mode) = source_mode {
-                stat.perm = Some(mode & 0o777);
-            }
-            stat.size = None;
-            stat.uid = None;
-            stat.gid = None;
-            stat.atime = None;
-            stat.mtime = None;
-            writer.setstat(stat).map_err(|e| e.to_string())?;
-        }
-        if let Some(mode) = source_mode {
+        let final_mode = source_mode
+            .map(|mode| mode & 0o777)
+            .or_else(|| existing.as_ref().and_then(|stat| stat.perm.map(|p| p & 0o777)));
+        if let Some(mode) = final_mode {
             writer
                 .setstat(ssh2::FileStat {
-                    perm: Some(mode & 0o777),
+                    perm: Some(mode),
                     size: None,
                     uid: None,
                     gid: None,
@@ -516,12 +571,12 @@ fn commit_remote_item(sftp: &Sftp, temp: &Path, destination: &Path) -> Result<()
                     )),
                 };
             }
-            sftp.unlink(&backup).map_err(|e| {
-                format!(
-                    "File saved; original backup retained at {}: {e}",
+            if let Err(error) = sftp.unlink(&backup) {
+                eprintln!(
+                    "File saved, but original backup could not be removed at {}: {error}",
                     backup.display()
-                )
-            })?;
+                );
+            }
         } else {
             sftp.rename(temp, destination, Some(RenameFlags::empty()))
                 .map_err(|e| format!("Commit remote file: {e}"))?;
@@ -576,12 +631,50 @@ fn download_link(
         .readlink(source)
         .map_err(|e| format!("Read remote link {}: {e}", source.display()))?;
     let parent = destination.parent().ok_or("No parent")?;
-    std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    local_transfer_directory(parent)?;
     let temp = parent.join(format!(".weterm-{}.part", super::file_ops::unique_suffix()));
     std::os::unix::fs::symlink(&target, &temp)
         .map_err(|e| format!("Create local link {}: {e}", destination.display()))?;
     let result = if cancel.load(Ordering::Relaxed) {
         Err("Cancelled".into())
+    } else if let Ok(existing) = std::fs::symlink_metadata(destination) {
+        if existing.is_dir() {
+            Err(format!(
+                "Destination is a directory: {}",
+                destination.display()
+            ))
+        } else {
+            let backup = parent.join(format!(
+                ".weterm-{}.backup",
+                super::file_ops::unique_suffix()
+            ));
+            match std::fs::rename(destination, &backup) {
+                Err(error) => Err(format!(
+                    "Preserve local link {}: {error}",
+                    destination.display()
+                )),
+                Ok(()) => match std::fs::rename(&temp, destination) {
+                    Ok(()) => {
+                        if let Err(error) = std::fs::remove_file(&backup) {
+                            eprintln!(
+                                "Link replaced, but original backup could not be removed at {}: {error}",
+                                backup.display()
+                            );
+                        }
+                        Ok(())
+                    }
+                    Err(error) => match std::fs::rename(&backup, destination) {
+                        Ok(()) => Err(format!(
+                            "Replace local link failed; original restored: {error}"
+                        )),
+                        Err(restore) => Err(format!(
+                            "Replace local link failed: {error}. Original retained at {} (restore: {restore})",
+                            backup.display()
+                        )),
+                    },
+                },
+            }
+        }
     } else {
         std::fs::rename(&temp, destination)
             .map_err(|e| format!("Replace local link {}: {e}", destination.display()))
@@ -669,25 +762,128 @@ impl<'a> Progress<'a> {
     }
 }
 
-fn run_command(session: &Session, command: &str) -> Result<String, String> {
+enum CommandFailure {
+    Status(String),
+    Transport(String),
+}
+
+fn preview_output(text: &str) -> String {
+    const MAX: usize = 4096;
+    if text.len() <= MAX {
+        return text.to_string();
+    }
+    let mut end = MAX;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}…", &text[..end])
+}
+
+fn trim_trailing_slashes(path: &str) -> &str {
+    let trimmed = path.trim_end_matches('/');
+    if trimmed.is_empty() && path.starts_with('/') {
+        "/"
+    } else {
+        trimmed
+    }
+}
+
+fn run_command(session: &Session, command: &str) -> Result<String, CommandFailure> {
+    const EXEC_TOTAL_TIMEOUT: Duration = Duration::from_secs(60);
+    const EXEC_OUTPUT_LIMIT: usize = 4 * 1024 * 1024;
     session.set_timeout(EXEC_TIMEOUT_MS);
     let result = (|| {
-        let mut channel = session.channel_session().map_err(|e| e.to_string())?;
+        let mut channel = session
+            .channel_session()
+            .map_err(|e| CommandFailure::Transport(e.to_string()))?;
         channel
             .handle_extended_data(ssh2::ExtendedData::Merge)
-            .map_err(|e| e.to_string())?;
-        channel.exec(command).map_err(|e| e.to_string())?;
-        let mut output = String::new();
+            .map_err(|e| CommandFailure::Transport(e.to_string()))?;
         channel
-            .read_to_string(&mut output)
-            .map_err(|e| e.to_string())?;
-        channel.wait_close().map_err(|e| e.to_string())?;
-        let status = channel.exit_status().map_err(|e| e.to_string())?;
+            .exec(command)
+            .map_err(|e| CommandFailure::Transport(e.to_string()))?;
+        session.set_blocking(false);
+        let deadline = Instant::now() + EXEC_TOTAL_TIMEOUT;
+        let mut output = Vec::new();
+        let mut buf = [0u8; 8192];
+        let mut eof = false;
+        let poll_result: Result<(), CommandFailure> = 'poll: loop {
+            if Instant::now() >= deadline {
+                break Err(CommandFailure::Transport(format!(
+                    "Command timed out after {} seconds",
+                    EXEC_TOTAL_TIMEOUT.as_secs()
+                )));
+            }
+            let mut progressed = false;
+            loop {
+                match channel.read(&mut buf) {
+                    Ok(0) => {
+                        eof = true;
+                        progressed = true;
+                        break;
+                    }
+                    Ok(n) => {
+                        if output.len() + n > EXEC_OUTPUT_LIMIT {
+                            break 'poll Err(CommandFailure::Transport(format!(
+                                "Command output exceeded {} MiB limit",
+                                EXEC_OUTPUT_LIMIT / (1024 * 1024)
+                            )));
+                        }
+                        output.extend_from_slice(&buf[..n]);
+                        progressed = true;
+                    }
+                    Err(ref e)
+                        if matches!(
+                            e.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) =>
+                    {
+                        break;
+                    }
+                    Err(e) => {
+                        break 'poll Err(CommandFailure::Transport(format!(
+                            "Read command output: {e}"
+                        )));
+                    }
+                }
+            }
+            if eof {
+                match channel.wait_close() {
+                    Ok(()) => break Ok(()),
+                    Err(error) => {
+                        let io_error: std::io::Error = error.into();
+                        if matches!(
+                            io_error.kind(),
+                            std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut
+                        ) {
+                            // Channel close is still in flight; keep polling.
+                        } else {
+                            break Err(CommandFailure::Transport(format!(
+                                "Wait for command: {io_error}"
+                            )));
+                        }
+                    }
+                }
+            }
+            if !progressed {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        };
+        session.set_blocking(true);
+        poll_result?;
+        let status = channel
+            .exit_status()
+            .map_err(|e| CommandFailure::Transport(format!("Read command status: {e}")))?;
+        let output = String::from_utf8_lossy(&output).into_owned();
         if status != 0 {
-            return Err(format!("Command failed ({status}): {}", output.trim()));
+            return Err(CommandFailure::Status(format!(
+                "Command failed ({status}): {}",
+                preview_output(output.trim())
+            )));
         }
         Ok(output)
     })();
+    session.set_blocking(true);
     session.set_timeout(SSH_TIMEOUT_MS);
     result
 }
@@ -764,6 +960,7 @@ impl SshManager {
             session,
             channel: None,
             pending_utf8: Vec::new(),
+            pending_error: None,
         };
         conn.start_shell()?;
         Ok(conn)
@@ -794,6 +991,8 @@ fn download_tree(
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<u64, String> {
+    let remote_dir = trim_trailing_slashes(remote_dir);
+    let local_dir = trim_trailing_slashes(local_dir);
     let sftp = sess.transfer_sftp(cancel)?;
     if sftp
         .lstat(Path::new(remote_dir))
@@ -829,7 +1028,7 @@ fn download_tree(
             written += download_one(
                 &sftp,
                 &file.path,
-                destination.to_str().ok_or("Invalid path")?,
+                &destination,
                 cancel,
                 |n| progress(written + n, total),
             )?;
@@ -846,6 +1045,8 @@ fn upload_tree(
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<u64, String> {
+    let local_dir = trim_trailing_slashes(local_dir);
+    let remote_dir = trim_trailing_slashes(remote_dir);
     let sftp = sess.transfer_sftp(cancel)?;
     if std::fs::symlink_metadata(local_dir)
         .map_err(|e| format!("Inspect local directory {local_dir}: {e}"))?
@@ -1251,13 +1452,13 @@ mod integration_tests {
         std::fs::write(&local, b"keep me").unwrap();
         cancelled.store(false, Ordering::Relaxed);
         assert!(
-            download_one(&sftp, path, local.to_str().unwrap(), &cancelled, |_| {
+            download_one(&sftp, path, &local, &cancelled, |_| {
                 cancelled.store(true, Ordering::Relaxed)
             })
             .is_err()
         );
         assert_eq!(std::fs::read(&local).unwrap(), b"keep me");
-        download_one(&sftp, path, local.to_str().unwrap(), &no_cancel, |_| {}).unwrap();
+        download_one(&sftp, path, &local, &no_cancel, |_| {}).unwrap();
         assert_eq!(std::fs::read(&local).unwrap(), bytes);
         let empty = root.join("tree/empty/nested");
         super::super::sftp_manager::do_create_dir(&sftp, empty.to_str().unwrap()).unwrap();

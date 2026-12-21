@@ -96,7 +96,15 @@ impl LocalReplacement {
     }
     pub fn commit(self) -> Result<(), String> {
         self.file.sync_all().map_err(|e| e.to_string())?;
-        std::fs::rename(&self.staging, &self.destination).map_err(|e| e.to_string())
+        std::fs::rename(&self.staging, &self.destination).map_err(|e| e.to_string())?;
+        // Persist the directory entry as well; not every filesystem supports
+        // directory fsync, so treat failure as best-effort.
+        if let Some(parent) = self.destination.parent() {
+            if let Ok(dir) = std::fs::File::open(parent) {
+                let _ = dir.sync_all();
+            }
+        }
+        Ok(())
     }
 }
 impl Drop for LocalReplacement {

@@ -167,7 +167,7 @@ export function Modal({
   const panel = `modal${className ? ` ${className}` : ""}${panelClassName ? ` ${panelClassName}` : ""}`;
   return createPortal(
     <SpringSurface show={show} motion="fade" className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) onClose?.(); }}>
-      <div ref={rootRef} role="dialog" aria-modal={show ? "true" : undefined} aria-label={rest['aria-label'] || "Weterm dialog"} tabIndex={-1} className={panel} style={{ width, maxWidth, ...style }} {...rest}>
+      <div {...rest} ref={rootRef} role="dialog" aria-modal={show ? "true" : undefined} aria-label={rest['aria-label'] || "Weterm dialog"} tabIndex={-1} className={panel} style={{ width, maxWidth, ...style }}>
         {children}
       </div>
     </SpringSurface>, document.body,

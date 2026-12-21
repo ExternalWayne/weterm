@@ -20,17 +20,51 @@ export function parseQuickConnection(raw: string) {
   return { user, host, port };
 }
 
+function isValidIPv6(host: string): boolean {
+  if (!host.includes(":")) return false;
+  try {
+    new URL(`http://[${host}]/`);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function isValidHost(host: string): boolean {
+  if (!host || host.length > 253) return false;
+  if (host.includes(":")) return isValidIPv6(host);
+  if (host.startsWith(".") || host.endsWith(".") || host.includes("..")) return false;
+  const labels = host.split(".");
+  if (labels.every(label => /^\d+$/.test(label))) {
+    return labels.length === 4 && labels.every(label => {
+      const n = Number(label);
+      return n >= 0 && n <= 255 && String(n) === label;
+    });
+  }
+  return labels.every(label => /^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(label));
+}
+
+export function normalizeHost(host: string): string {
+  const trimmed = host.trim();
+  return trimmed.startsWith("[") && trimmed.endsWith("]") ? trimmed.slice(1, -1) : trimmed;
+}
+
 export function validateConnection(host: string, user: string, port: number, auth: string, key: string): string | null {
-  if (!host.trim() || !user.trim()) return "Host and username are required";
-  if (/[\s/]/.test(host.trim())) return "Enter a hostname or IP address";
+  const trimmedHost = host.trim();
+  if (!trimmedHost || !user.trim()) return "Host and username are required";
+  if (/[\s/]/.test(trimmedHost)) return "Enter a hostname or IP address";
+  if (!isValidHost(normalizeHost(trimmedHost))) return "Enter a valid hostname or IP address";
   if (!Number.isInteger(port) || port < 1 || port > 65535) return "Port must be between 1 and 65535";
   if (auth === "key" && !key.trim()) return "Choose a private key file";
   return null;
 }
 
+const RESERVED_FILE_NAMES = /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\..*)?$/i;
+
 export function validateFileName(name: string): string | null {
-  return !name.trim() || name === "." || name === ".." || /[\/\x00-\x1f\x7f]/.test(name)
-    ? "Enter a name without slashes or control characters" : null;
+  const trimmed = name.trim();
+  return !trimmed || name === "." || name === ".." || /[\/\x00-\x1f\x7f]/.test(name) || RESERVED_FILE_NAMES.test(trimmed)
+    ? "Enter a name without slashes, control characters, or reserved names" : null;
 }
 
 export function uniqueFileName(name: string, existing: Set<string>, isDir = false): string {

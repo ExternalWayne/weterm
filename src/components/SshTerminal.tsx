@@ -70,13 +70,21 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
         // Only log a simple, visibly echoed command. Hidden password input and
         // edited shell history are not reconstructed from raw keystrokes.
         if (data === "\r") {
-          const line = t.buffer.active.getLine(t.buffer.active.baseY + t.buffer.active.cursorY)?.translateToString(true) ?? "";
+          const buf = t.buffer.active;
+          const cursorLine = buf.baseY + buf.cursorY;
+          const inViewport = cursorLine >= buf.viewportY && cursorLine < buf.viewportY + t.rows;
+          const line = buf.getLine(cursorLine)?.translateToString(true) ?? "";
           const command = cmdBuf.current.trim();
-          if (command && line.trimEnd().endsWith(command)) onCommandRef.current?.(command);
+          if (inViewport && command && line.trimEnd().endsWith(command)) onCommandRef.current?.(command);
           cmdBuf.current = "";
-        } else if (data === "\x7f") cmdBuf.current = cmdBuf.current.slice(0, -1);
-        else if (/^[^\x00-\x1f\x7f]+$/.test(data)) cmdBuf.current += data;
-        else cmdBuf.current = "";
+        } else if (data === "\x7f" || data === "\x08") {
+          cmdBuf.current = cmdBuf.current.slice(0, -1);
+        } else if (data.length === 1 && /^[^\x00-\x1f\x7f]$/.test(data)) {
+          cmdBuf.current = (cmdBuf.current + data).slice(-4096);
+        } else {
+          // Paste, multi-line input, Ctrl+C, escape sequences and other controls invalidate the tracked line.
+          cmdBuf.current = "";
+        }
         await invoke("ssh_terminal_write", { id: session.id, data });
       }).catch(e => { if (!disposed) showToast(`Terminal write failed: ${e}`); });
     });
@@ -87,26 +95,54 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
     });
 
     // Poll PTY output with chained timeouts — handles both echo and command
-    // output without letting slow IPC calls stack up into a backlog.
+    // output without letting slow IPC calls stack up into a backlog. Idle
+    // polling backs off, and transient read failures retry with backoff
+    // instead of permanently disabling the terminal.
+    let idleDelay = 60;
+    let retryCount = 0;
+    let lastError = "";
     const tick = async () => {
+      let nextDelay = idleDelay;
       try {
         const o = await invoke<string>("ssh_terminal_read", { id: session.id });
-        if (o && !disposed) {
-          t.write(o);
-          // Recap recording: capture PTY output
-          if (isRecordingRef.current) {
-            onRecordingDataRef.current?.(o, "output");
+        if (!disposed) {
+          if (readFailed) {
+            readFailed = false;
+            t.options.disableStdin = false;
+            lastError = "";
+            idleDelay = 60;
+          }
+          retryCount = 0;
+          if (o) {
+            t.write(o);
+            // Recap recording: capture PTY output
+            if (isRecordingRef.current) {
+              onRecordingDataRef.current?.(o, "output");
+            }
+            idleDelay = 60;
+            nextDelay = 25;
+          } else {
+            nextDelay = idleDelay;
+            idleDelay = Math.min(300, Math.round(idleDelay * 1.5));
           }
         }
       } catch (e) {
         if (!disposed) {
-          readFailed = true;
-          t.options.disableStdin = true;
-          t.write(`\r\n\x1b[31m${String(e)}\x1b[0m\r\n`);
-          showToast(`${session.name}: ${e}`);
+          const message = String(e);
+          if (!readFailed) {
+            readFailed = true;
+            t.options.disableStdin = true;
+            showToast(`${session.name}: ${message}`);
+          }
+          if (message !== lastError) {
+            lastError = message;
+            t.write(`\r\n\x1b[31m${message}\x1b[0m\r\n`);
+          }
+          nextDelay = [500, 1000, 2000][Math.min(retryCount, 2)];
+          retryCount += 1;
         }
       }
-      if (!disposed && !readFailed) poll.current = setTimeout(tick, 30);
+      if (!disposed) poll.current = setTimeout(tick, nextDelay);
     };
     poll.current = setTimeout(tick, 20);
 

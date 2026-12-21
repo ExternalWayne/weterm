@@ -1,4 +1,4 @@
-import { parseQuickConnection, validateConnection } from "../logic";
+import { normalizeHost, parseQuickConnection, validateConnection } from "../logic";
 import { useState, useEffect } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Copy, Folder, Info, Mail, Plus, Radio, RotateCw, Settings, X } from "lucide-react";
@@ -38,9 +38,16 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
   const [pass, setPass] = useState("");
   const [auth, setAuth] = useState<"password"|"key"|"agent">("password");
   const [key, setKey] = useState("");
+  const [group, setGroup] = useState("");
+  const [favorite, setFavorite] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const lastTabMenu = useLast(tabMenu);
+
+  const resetForm = () => {
+    setQuick(""); setHost(""); setPort(22); setUser(""); setNickname("");
+    setPass(""); setAuth("password"); setKey(""); setGroup(""); setFavorite(false); setErr("");
+  };
 
   // Close brand menu on outside click
   useEffect(() => {
@@ -65,6 +72,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
   // When prefillConn is set (from history click), populate form and show modal
   useEffect(() => {
     if (prefillConn) {
+      setQuick("");
       setHost(prefillConn.host);
       setPort(prefillConn.port);
       setUser(prefillConn.username);
@@ -72,6 +80,8 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
       setAuth((prefillConn.authType as any) || "password");
       setPass("");
       setKey(prefillConn.keyPath || "");
+      setGroup(prefillConn.group || "");
+      setFavorite(!!prefillConn.favorite);
       setErr("");
       setShow(true);
     }
@@ -83,16 +93,20 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
     if (problem) { setErr(problem); return; }
     setBusy(true); setErr("");
     const id = crypto.randomUUID();
+    const normalizedHost = normalizeHost(host);
+    const normalizedUser = user.trim();
     const cfg: SessionConfig = {
-      id, name: nickname.trim() || `${user}@${host}:${port}`, host: host.trim(), port, username: user.trim(),
+      id, name: nickname.trim() || `${normalizedUser}@${normalizedHost}:${port}`, host: normalizedHost, port, username: normalizedUser,
       authType: auth,
       password: auth !== "agent" ? pass : undefined,
       keyPath: auth === "key" ? key.trim() : undefined,
+      group: group.trim() || undefined,
+      favorite,
     };
     try {
       await onConnect(cfg);
       setShow(false);
-      setHost(""); setPort(22); setUser(""); setNickname(""); setPass(""); setKey("");
+      resetForm();
     } catch (e) { setErr(String(e)); }
     setBusy(false);
   };
@@ -100,8 +114,8 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
   const close = () => {
     if (busy) return;
     setShow(false);
-    setPass(""); setErr("");
-    setNickname(""); onDismissPrefill();
+    resetForm();
+    onDismissPrefill();
   };
 
   const useQuickConnect = () => {
@@ -128,7 +142,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <Info size={14} /> About Weterm
           </div>
           <div className="brand-menu-sep" />
-          <div className="brand-menu-item muted">Weterm v1.0.3 - Neilos</div>
+          <div className="brand-menu-item muted">Weterm v1.0.4 - Neilos</div>
         </SpringSurface>
       </div>
       <div className="topbar-tabs" role="tablist" aria-label="SSH sessions">
@@ -141,7 +155,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
           </div>
         ))}
       </div>
-      <button className="topbar-add" onClick={() => setShow(!show)} aria-label={show ? "Close connection form" : "New connection"}>
+      <button className="topbar-add" onClick={() => { if (show) close(); else { resetForm(); setShow(true); } }} aria-label={show ? "Close connection form" : "New connection"}>
         {show ? <X size={15} /> : <Plus size={15} />}
       </button>
       {onMultiExec && sessions.length > 0 && (
@@ -154,7 +168,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
 
         {/* ── Quick connect: user@host:port ── */}
         <div className="fg">
-          <label>Quick connect <span style={{ color: "var(--fg3)", fontWeight: 400 }}>user@host:port</span></label>
+          <label>Quick connect <span style={{ color: "var(--fg3)", fontWeight: "var(--fw-body)" }}>user@host:port</span></label>
           <div style={{ display: "flex", gap: 6 }}>
             <input value={quick} onChange={e => setQuick(e.target.value)} placeholder="root@example.com:22"
               onKeyDown={e => { if (e.key === "Enter") useQuickConnect(); }} />
@@ -182,11 +196,20 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
         )}
 
         {/* ── New connection form ── */}
-        <div className="fg"><label>Nickname <span style={{color: "var(--fg3)", fontWeight: 400}}>(optional)</span></label><input value={nickname} onChange={e => setNickname(e.target.value)} placeholder="My Server" /></div>
+        <div className="fg"><label>Nickname <span style={{color: "var(--fg3)", fontWeight: "var(--fw-body)"}}>(optional)</span></label><input value={nickname} onChange={e => setNickname(e.target.value)} placeholder="My Server" /></div>
         <div className="fg"><label>Host</label><input value={host} onChange={e => setHost(e.target.value)} placeholder="example.com" /></div>
         <div className="fr">
           <div className="fg"><label>Port</label><input type="number" min={1} max={65535} value={port} onChange={e => setPort(Number(e.target.value))} /></div>
           <div className="fg"><label>Username</label><input value={user} onChange={e => setUser(e.target.value)} placeholder="root" /></div>
+        </div>
+        <div className="fr">
+          <div className="fg"><label>Group <span style={{color: "var(--fg3)", fontWeight: "var(--fw-body)"}}>(optional)</span></label><input value={group} onChange={e => setGroup(e.target.value)} placeholder="Production / Staging / Project" /></div>
+          <div className="fg"><label>Favorite</label>
+            <select value={favorite ? "1" : "0"} onChange={e => setFavorite(e.target.value === "1")}>
+              <option value="0">No</option>
+              <option value="1">Yes</option>
+            </select>
+          </div>
         </div>
         <div className="fg"><label>Auth</label>
           <select value={auth} onChange={e => setAuth(e.target.value as any)}>
@@ -227,11 +250,17 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <img src="/weterm-blink.gif" alt="" style={{ width: 36, height: 36, borderRadius: 9 }} />
             <h3 style={{ margin: 0 }}>Weterm</h3>
           </div>
-          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version 1.0.3</p>
-          <p style={{ color: "var(--ac)", fontSize: "var(--fs-md)", margin: "4px 0", fontWeight: 500 }}>Neilos</p>
+          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version 1.0.4</p>
+          <p style={{ color: "var(--ac)", fontSize: "var(--fs-md)", margin: "4px 0", fontWeight: "var(--fw-title)" }}>Neilos</p>
           <div style={{ height: 1, background: "var(--glass-hairline)", margin: "12px 0" }} />
           <p style={{ color: "var(--fg3)", fontSize: "var(--fs-sm)", margin: "4px 0" }}>© 2025 Benz lau</p>
           <p style={{ color: "var(--fg3)", fontSize: "var(--fs-sm)", margin: "4px 0" }}>weterm@foxmail.com</p>
+          <div className="about-font">
+            <div className="about-font-title">Font Attribution</div>
+            <p>UI font: MiSans — designed and developed by Xiaomi. Copyright © Xiaomi.</p>
+            <p>Used under the MiSans Font Intellectual Property License. MiSans is free for global commercial use.</p>
+            <p className="about-font-link">https://hyperos.mi.com/font/zh/</p>
+          </div>
           <button className="btn btn-sm" style={{ marginTop: 12 }} onClick={() => setShowAbout(false)}>OK</button>
         </div>
       </Modal>

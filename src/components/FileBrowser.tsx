@@ -5,7 +5,7 @@ import { topLevelSelection } from "../logic";
 import { invoke } from "@tauri-apps/api/core";
 import {
   ArrowRightLeft, Check, ChevronRight, ClipboardCopy, Download,
-  FolderPlus, Search, ArrowUp, List, ListTree, Minus, Pencil, RefreshCw, Trash2, Upload,
+  FolderOpen, FolderPlus, Search, ArrowUp, List, ListTree, Minus, Pencil, RefreshCw, Trash2, Upload,
 } from "lucide-react";
 import type { FileEntry } from "../types";
 import { clampMenuPoint, SpringSurface, useLast } from "../ui/spring";
@@ -233,12 +233,13 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
       if (request !== requestRef.current) return;
       showToast(`Could not open folder: ${e}`);
       setExpandedDirs(prev => { const next = new Set(prev); next.delete(path); return next; });
+    } finally {
+      setDirLoading(prev => {
+        const next = new Set(prev);
+        next.delete(path);
+        return next;
+      });
     }
-    setDirLoading(prev => {
-      const next = new Set(prev);
-      next.delete(path);
-      return next;
-    });
   }, [type, sessionId, dirChildren, dirLoading]);
 
   // Clear selection when path changes or file list refreshes (transfers, etc.)
@@ -347,9 +348,10 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
     document.body.style.webkitUserSelect = "none";
     const curFiles = filesRef.current;
     const sel = selectedRef.current;
+    const selectedVisible = curFiles.filter(ff => sel.has(ff.path));
     let payload: any[];
-    if (sel.size > 1 && sel.has(path)) {
-      const selectedFiles = topLevelSelection(curFiles.filter(ff => sel.has(ff.path)));
+    if (selectedVisible.length > 1 && sel.has(path)) {
+      const selectedFiles = topLevelSelection(selectedVisible);
       payload = selectedFiles.map(ff => ({ ...ff, _src: type === "remote" ? sessionId : "local" }));
     } else {
       const f = curFiles.find(x => x.path === path);
@@ -450,7 +452,33 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
         <div className="fb-filter"><Search size={13} /><input aria-label="Filter files" placeholder="Filter files…" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape") setQuery(""); }} /></div>
         <button className="icon-btn" onClick={() => setInternalRefresh(k => k + 1)} title="Refresh" aria-label="Refresh files"><RefreshCw size={14} /></button>
       </div>
-      <input className="fb-location" aria-label={type === "remote" ? "Remote folder path" : "Local folder path"} title="Enter a folder path and press Return" value={location} onChange={e => setLocation(e.target.value)} onKeyDown={e => { if (e.key === "Enter" && location.trim()) onNavigate(location.trim()); if (e.key === "Escape") setLocation(currentPath); }} />
+      <div className="fb-location-wrap">
+        <FolderOpen size={13} aria-hidden="true" />
+        <input
+          className="fb-location"
+          aria-label={type === "remote" ? "Remote folder path" : "Local folder path"}
+          title="Enter a folder path and press Return to jump there"
+          placeholder={type === "remote" ? "Enter remote path and press Return" : "Enter local path and press Return"}
+          value={location}
+          onChange={e => setLocation(e.target.value)}
+          onFocus={e => e.currentTarget.select()}
+          onKeyDown={e => {
+            if (e.nativeEvent.isComposing) return;
+            if (e.key === "Enter") {
+              const next = location.trim();
+              if (next) onNavigate(next);
+              else setLocation(currentPath);
+            } else if (e.key === "Escape") {
+              setLocation(currentPath);
+              e.currentTarget.blur();
+            }
+          }}
+          spellCheck={false}
+          autoComplete="off"
+          autoCapitalize="off"
+          autoCorrect="off"
+        />
+      </div>
       {error && <div className="fb-error" role="alert">{error}<button className="btn btn-sm btn-ghost" onClick={() => setInternalRefresh(k => k + 1)}>Retry</button></div>}
       {loading && <div className="fb-loading" role="status">Loading…</div>}
       <div className="fb-hdr">
@@ -464,7 +492,7 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
           }
           lastClickedRef.current = null;
         }} title={allVisible.length > 0 && allVisible.every(f => selected.has(f.path)) ? "Deselect all" : "Select all"}>
-          <span className={`fb-check fb-check-all${allVisible.length > 0 && allVisible.every(f => selected.has(f.path)) ? " checked" : ""}${files.length > 0 && !files.every(f => selected.has(f.path)) && allVisible.some(f => selected.has(f.path)) ? " partial" : ""}`}>
+          <span className={`fb-check fb-check-all${allVisible.length > 0 && allVisible.every(f => selected.has(f.path)) ? " checked" : ""}${allVisible.length > 0 && !allVisible.every(f => selected.has(f.path)) && allVisible.some(f => selected.has(f.path)) ? " partial" : ""}`}>
             {allVisible.length > 0 && allVisible.every(f => selected.has(f.path))
               ? <Check size={12} strokeWidth={3} />
               : allVisible.some(f => selected.has(f.path))
@@ -522,23 +550,23 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
       </div>
 
       {/* Batch action bar */}
-      {selected.size > 0 && (
+      {selectedFiles.length > 0 && (
         <div className="fb-batch-bar">
-          <span className="fb-batch-info">{selected.size} selected</span>
+          <span className="fb-batch-info">{selectedFiles.length} selected</span>
           <div className="fb-batch-actions">
             {type === "remote" && onBatchDownload && (
               <button className="btn btn-sm" onClick={() => { onBatchDownload(selectedFiles); setSelected(new Set()); }} title="Download selected items to local machine">
-                <Download size={12} /> Download ({selected.size})
+                <Download size={12} /> Download ({selectedFiles.length})
               </button>
             )}
             {type === "remote" && crossTargetName && onBatchTransferToRemote && (
               <button className="btn btn-sm" onClick={() => { onBatchTransferToRemote(selectedFiles); setSelected(new Set()); }} title={`Transfer selected items to ${crossTargetName}`}>
-                <ArrowRightLeft size={12} /> Transfer to {crossTargetName} ({selected.size})
+                <ArrowRightLeft size={12} /> Transfer to {crossTargetName} ({selectedFiles.length})
               </button>
             )}
             {type === "local" && onBatchUpload && (
               <button className="btn btn-sm" onClick={() => { onBatchUpload(selectedFiles); setSelected(new Set()); }} title="Upload selected items to remote server">
-                <Upload size={12} /> Upload ({selected.size})
+                <Upload size={12} /> Upload ({selectedFiles.length})
               </button>
             )}
             <button className="btn btn-sm btn-danger" onClick={() => { void confirmDelete(selectedFiles); }} title="Delete selected items">
@@ -550,22 +578,22 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
 
       {/* Right-click context menu */}
       <SpringSurface show={!!ctxMenu} className="context-menu" style={{ left: lastCtxMenu?.x ?? 0, top: lastCtxMenu?.y ?? 0 }}>
-        {lastCtxMenu && (selected.size > 1 ? (
+        {lastCtxMenu && (selectedFiles.length > 1 ? (
           <>
-            <div className="cm-item cm-batch-label">- {selected.size} selected -</div>
+            <div className="cm-item cm-batch-label">- {selectedFiles.length} selected -</div>
             {type === "remote" && onBatchDownload && (
               <div className="cm-item" onClick={() => { onBatchDownload(selectedFiles); setCtxMenu(null); setSelected(new Set()); }} title="Download selected items to local machine">
-                <span className="cm-icon"><Download size={14} /></span>Download {selected.size} item(s)
+                <span className="cm-icon"><Download size={14} /></span>Download {selectedFiles.length} item(s)
               </div>
             )}
             {type === "remote" && crossTargetName && onBatchTransferToRemote && (
               <div className="cm-item" onClick={() => { onBatchTransferToRemote(selectedFiles); setCtxMenu(null); setSelected(new Set()); }} title={`Transfer to ${crossTargetName}`}>
-                <span className="cm-icon"><ArrowRightLeft size={14} /></span>Transfer {selected.size} item(s)
+                <span className="cm-icon"><ArrowRightLeft size={14} /></span>Transfer {selectedFiles.length} item(s)
               </div>
             )}
             {type === "local" && onBatchUpload && (
               <div className="cm-item" onClick={() => { onBatchUpload(selectedFiles); setCtxMenu(null); setSelected(new Set()); }} title="Upload selected items to remote server">
-                <span className="cm-icon"><Upload size={14} /></span>Upload {selected.size} item(s)
+                <span className="cm-icon"><Upload size={14} /></span>Upload {selectedFiles.length} item(s)
               </div>
             )}
             <div className="cm-item" onClick={() => {
@@ -577,7 +605,7 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
             </div>
             <div className="cm-sep" />
             <div className="cm-item danger" onClick={() => { void confirmDelete(selectedFiles); }} title="Delete selected items">
-              <span className="cm-icon"><Trash2 size={14} /></span>Delete {selected.size} item(s)
+              <span className="cm-icon"><Trash2 size={14} /></span>Delete {selectedFiles.length} item(s)
             </div>
           </>
         ) : (

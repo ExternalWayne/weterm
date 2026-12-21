@@ -3,6 +3,7 @@ export interface SessionConfig {
   username: string; authType: "password" | "key" | "agent";
   password?: string; keyPath?: string;
   group?: string;
+  favorite?: boolean;
 }
 
 export interface SavedConnection {

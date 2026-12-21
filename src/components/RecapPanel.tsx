@@ -142,10 +142,13 @@ export default function RecapPanel({ show, onClose }: Props) {
                 recordings.map(r => (
                   <div
                     key={r.id}
-                    className={`cp-history-item${selected?.id === r.id ? " selected" : ""}`}
-                    style={{ cursor: "pointer" }}
+                    className={`recap-card${selected?.id === r.id ? " selected" : ""}`}
                     onClick={() => loadAndPlay(r.id)}
                   >
+                    <div className="recap-cover" aria-hidden="true">
+                      <span className="recap-cover-glyph">&gt;_</span>
+                      <span className="recap-cover-play"><Play size={10} fill="currentColor" /></span>
+                    </div>
                     <div className="recap-item-info">
                       <div className="recap-item-name">{r.name}</div>
                       <div className="recap-item-meta">
@@ -172,9 +175,9 @@ export default function RecapPanel({ show, onClose }: Props) {
                 <div className="recap-player-bar">
                   <span className="recap-player-title">{selected.name}</span>
                   {!playing ? (
-                    <button className="btn btn-sm" onClick={startPlayback}><Play size={13} /> Play</button>
+                    <button className="recap-play-btn" onClick={startPlayback} title="Play" aria-label="Play recording"><Play size={18} fill="currentColor" /></button>
                   ) : (
-                    <button className="btn btn-sm" onClick={stopPlayback}><Square size={12} /> Stop</button>
+                    <button className="recap-play-btn playing" onClick={stopPlayback} title="Stop" aria-label="Stop playback"><Square size={15} fill="currentColor" /></button>
                   )}
                 </div>
                 <div ref={replayRef} className="recap-terminal" />

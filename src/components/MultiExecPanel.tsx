@@ -14,12 +14,14 @@ export default function MultiExecPanel({ show, sessions, onClose, onBroadcast }:
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [command, setCommand] = useState("");
   const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
 
   useEffect(() => {
     if (show) {
       setSelected(new Set());
       setCommand("");
       setBusy(false);
+      setError("");
     }
   }, [show]);
 
@@ -32,20 +34,26 @@ export default function MultiExecPanel({ show, sessions, onClose, onBroadcast }:
     });
   };
 
+  const selectedSessions = sessions.filter(s => selected.has(s.id));
+  const selectedCount = selectedSessions.length;
+
   const run = async () => {
-    const targets = sessions.filter(s => selected.has(s.id));
+    const targets = selectedSessions;
     const cmd = command.trim();
     if (!cmd || targets.length === 0 || busy) return;
     setBusy(true);
+    setError("");
     try {
       await onBroadcast(targets, cmd);
       onClose();
+    } catch (e) {
+      setError(String(e));
     } finally {
       setBusy(false);
     }
   };
 
-  const allChecked = sessions.length > 0 && selected.size === sessions.length;
+  const allChecked = sessions.length > 0 && selectedCount === sessions.length;
 
   return (
     <Modal show={show} onClose={onClose} className="multiexec-panel">
@@ -56,7 +64,7 @@ export default function MultiExecPanel({ show, sessions, onClose, onBroadcast }:
 
       <div className="multiexec-body">
         <div className="cp-section-title">
-          Targets ({selected.size}/{sessions.length})
+          Targets ({selectedCount}/{sessions.length})
         </div>
         <div className="multiexec-targets">
           {sessions.length === 0 ? (
@@ -92,11 +100,12 @@ export default function MultiExecPanel({ show, sessions, onClose, onBroadcast }:
           }}
         />
 
+        {error && <div className="error" role="alert">{error}</div>}
         <div className="cp-form-actions" style={{ justifyContent: "space-between" }}>
           <span className="multiexec-hint">
-            {selected.size > 0 && command.trim() ? `Will send to ${selected.size} session${selected.size > 1 ? "s" : ""}` : "Choose targets and a command"}
+            {selectedCount > 0 && command.trim() ? `Will send to ${selectedCount} session${selectedCount > 1 ? "s" : ""}` : "Choose targets and a command"}
           </span>
-          <button className="btn btn-sm" onClick={run} disabled={busy || selected.size === 0 || !command.trim()}>
+          <button className="btn btn-sm" onClick={run} disabled={busy || selectedCount === 0 || !command.trim()}>
             <Send size={13} /> {busy ? "Sending..." : "Run"}
           </button>
         </div>
