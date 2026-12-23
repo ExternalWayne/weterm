@@ -1,11 +1,17 @@
 import { useState, useEffect, useCallback, useRef, memo, useMemo } from "react";
+import { ask } from "@tauri-apps/plugin-dialog";
+import { showToast } from "../toastStore";
+import { sortFileEntries, topLevelSelection } from "../logic";
+import type { FileSortKey, FileSortState } from "../logic";
 import { invoke } from "@tauri-apps/api/core";
 import {
-  ArrowRightLeft, Check, ChevronRight, ClipboardCopy, Download, FileText, Folder,
-  FolderPlus, List, ListTree, Minus, Pencil, RefreshCw, Trash2, Upload,
+  ArrowRightLeft, Check, ChevronRight, ClipboardCopy, Download,
+  FolderPlus, Search, ArrowUp, List, ListTree, Minus, Pencil, RefreshCw, Trash2, Upload,
 } from "lucide-react";
-import type { FileEntry } from "../types";
+import type { FileEntry, FileColumnWidths } from "../types";
 import { clampMenuPoint, SpringSurface, useLast } from "../ui/spring";
+import FileItemIcon from "./FileItemIcon";
+import SFSymbol from "./SFSymbol";
 
 // Cached size display string — avoid allocating on every render
 function sz(s: number): string {
@@ -14,6 +20,13 @@ function sz(s: number): string {
   if (s < 1073741824) return `${(s/1048576).toFixed(1)}MB`;
   return `${(s/1073741824).toFixed(1)}GB`;
 }
+
+// Default file-list column widths (px). Modified/Size start narrower so long
+// file names get more room; users can drag header handles to adjust (persisted).
+const DEFAULT_COLUMN_WIDTHS: FileColumnWidths = { perms: 68, owner: 48, modified: 60, size: 36 };
+// Drag clamp: meta columns keep readable content at these bounds.
+const MIN_COL_WIDTH = 40;
+const MAX_COL_WIDTH = 200;
 
 // Pre-compute display size once per file entry (avoids per-render allocation)
 interface FileEntryDisplay extends FileEntry {
@@ -58,13 +71,34 @@ const FileRow = memo(function FileRow({
         </span>
       </span>
       <span className="fb-n" title={f.name}>
-        {f.is_dir ? <Folder className="ico ico-d" size={15} /> : <FileText className="ico ico-f" size={14} />}
-        {f.name}
+        <FileItemIcon isDirectory={f.is_dir} isLink={f.permissions.startsWith("l")} />
+        <span className="fb-file-label">{f.name}</span>
       </span>
-      {showPerms && <span className="fb-p">{f.permissions}</span>}
-      {showOwner && <span className="fb-o">{f.owner}</span>}
-      {showModified && <span className="fb-m">{f.modified}</span>}
-      {showSize && <span className="fb-s">{f._sizeDisp}</span>}
+      {showPerms && (
+        <span className="fb-p">
+          <span className="fb-sep" aria-hidden="true" />
+          {f.permissions}
+        </span>
+      )}
+      {showOwner && (
+        <span className="fb-o" title={f.owner}>
+          <span className="fb-sep" aria-hidden="true" />
+          {f.owner}
+        </span>
+      )}
+      {showModified && (
+        <span className="fb-m" title={f.modified}>
+          <span className="fb-sep" aria-hidden="true" />
+          {f.modified}
+        </span>
+      )}
+      {showSize && (
+        <span className="fb-s" title={f._sizeDisp || undefined}>
+          <span className="fb-sep" aria-hidden="true" />
+          {f._sizeDisp}
+        </span>
+      )}
+      <span className="fb-toggle-spacer" aria-hidden="true" />
     </div>
   );
 });
@@ -101,19 +135,41 @@ const TreeFileRow = memo(function TreeFileRow({
             onClick={e => { e.stopPropagation(); onToggle(); }}
             title={isExpanded ? "Collapse folder" : "Expand folder"}
             aria-label={isExpanded ? "Collapse" : "Expand"}
+            aria-expanded={isExpanded}
           >
             <ChevronRight size={12} />
           </button>
         ) : (
           <span className="fb-chevron-spacer" />
         )}
-        {f.is_dir ? <Folder className="ico ico-d" size={15} /> : <FileText className="ico ico-f" size={14} />}
+        <FileItemIcon isDirectory={f.is_dir} expanded={isExpanded} isLink={f.permissions.startsWith("l")} />
         <span className="fb-tree-label">{f.name}</span>
       </span>
-      {showPerms && <span className="fb-p">{f.permissions}</span>}
-      {showOwner && <span className="fb-o">{f.owner}</span>}
-      {showModified && <span className="fb-m">{f.modified}</span>}
-      {showSize && <span className="fb-s">{f._sizeDisp}</span>}
+      {showPerms && (
+        <span className="fb-p">
+          <span className="fb-sep" aria-hidden="true" />
+          {f.permissions}
+        </span>
+      )}
+      {showOwner && (
+        <span className="fb-o" title={f.owner}>
+          <span className="fb-sep" aria-hidden="true" />
+          {f.owner}
+        </span>
+      )}
+      {showModified && (
+        <span className="fb-m" title={f.modified}>
+          <span className="fb-sep" aria-hidden="true" />
+          {f.modified}
+        </span>
+      )}
+      {showSize && (
+        <span className="fb-s" title={f._sizeDisp || undefined}>
+          <span className="fb-sep" aria-hidden="true" />
+          {f._sizeDisp}
+        </span>
+      )}
+      <span className="fb-toggle-spacer" aria-hidden="true" />
     </div>
   );
 });
@@ -149,47 +205,118 @@ interface Props {
   showFileOwner?: boolean;
   showFileModified?: boolean;
   showFileSize?: boolean;
+  fileColumnWidths?: FileColumnWidths;
+  onColumnWidthsChange?: (w: FileColumnWidths) => void;
 }
 
 interface CtxMenu {
   x: number; y: number; file: FileEntry;
 }
 
-export default memo(function FileBrowser({ type, sessionId, currentPath, refreshKey, onNavigate, onOpenFile, onUpload, onDownload, onDelete, onCopy, onPaste, clipboardFile, onBatchDownload, onBatchUpload, onBatchDelete, crossTargetName, onTransferToRemote, onBatchTransferToRemote, onRename, onNewFolder, showFilePermissions, showFileOwner, showFileModified, showFileSize }: Props) {
+export default memo(function FileBrowser({ type, sessionId, currentPath, refreshKey, onNavigate, onOpenFile, onUpload, onDownload, onDelete, onCopy, onPaste, clipboardFile, onBatchDownload, onBatchUpload, onBatchDelete, crossTargetName, onTransferToRemote, onBatchTransferToRemote, onRename, onNewFolder, showFilePermissions, showFileOwner, showFileModified, showFileSize, fileColumnWidths, onColumnWidthsChange }: Props) {
   const [files, setFiles] = useState<FileEntryDisplay[]>([]);
+  const [error, setError] = useState("");
+  const [query, setQuery] = useState("");
+  useEffect(() => { setQuery(""); }, [currentPath]);
+  const requestRef = useRef(0);
   const [loading, setLoading] = useState(false);
   const [ctxMenu, setCtxMenu] = useState<CtxMenu | null>(null);
   const [emptyMenu, setEmptyMenu] = useState<{ x: number; y: number } | null>(null);
   const [internalRefresh, setInternalRefresh] = useState(0);
   const [selected, setSelected] = useState<Set<string>>(new Set());
+  const [sort, setSort] = useState<FileSortState | null>(null);
   const [treeMode, setTreeMode] = useState(true);
   const [expandedDirs, setExpandedDirs] = useState<Set<string>>(new Set());
   const [dirChildren, setDirChildren] = useState<Record<string, FileEntryDisplay[]>>({});
   const [dirLoading, setDirLoading] = useState<Set<string>>(new Set());
   const lastClickedRef = useRef<string | null>(null);
+
+  // ── Column width resize (drag handles in the header) ──
+  // Widths live in settings; during a drag we overlay local state so every
+  // pointermove only re-renders this container (rows read CSS variables).
+  // Listeners live on window so the drag keeps working when the pointer
+  // leaves the 7px strip (or the window) — element capture alone is flaky
+  // inside WKWebView for fast drags.
+  const [dragWidths, setDragWidths] = useState<FileColumnWidths | null>(null);
+  const widths = { ...DEFAULT_COLUMN_WIDTHS, ...fileColumnWidths, ...dragWidths };
+  const dragCleanupRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => dragCleanupRef.current?.(), []);
+  const startColResize = (e: React.PointerEvent, col: keyof FileColumnWidths) => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    e.stopPropagation();
+    const startX = e.clientX;
+    const base = { ...DEFAULT_COLUMN_WIDTHS, ...fileColumnWidths };
+    const startWidth = Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, base[col]));
+    let moved = false;
+    let latest: FileColumnWidths = { ...base };
+    const onMove = (ev: PointerEvent) => {
+      if (ev.buttons === 0) { onUp(); return; } // pointer released outside the window
+      const next = Math.min(MAX_COL_WIDTH, Math.max(MIN_COL_WIDTH, Math.round(startWidth - (ev.clientX - startX))));
+      if (next === (latest[col])) return;
+      moved = true;
+      latest = { ...base, [col]: next };
+      setDragWidths(latest);
+    };
+    const onUp = () => {
+      dragCleanupRef.current = null;
+      window.removeEventListener("pointermove", onMove);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onUp);
+      if (moved) onColumnWidthsChange?.(latest);
+      setDragWidths(null);
+    };
+    dragCleanupRef.current = onUp;
+    window.addEventListener("pointermove", onMove);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onUp);
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* optional; window listeners cover us */ }
+  };
+  const resetColWidth = (col: keyof FileColumnWidths) => {
+    setDragWidths(null);
+    onColumnWidthsChange?.({ ...DEFAULT_COLUMN_WIDTHS, ...fileColumnWidths, [col]: DEFAULT_COLUMN_WIDTHS[col] });
+  };
+
   // Refs for stable callbacks (so memoized FileRow doesn't re-render on parent state changes)
   const selectedRef = useRef(selected);
   selectedRef.current = selected;
   // Flat view of every visible row (top level + expanded tree children) so
   // click/context/drag handlers and batch operations resolve any row.
-  const allVisible = useMemo(() => [...files, ...Object.values(dirChildren).flat()], [files, dirChildren]);
+  const filtered = useMemo(() => {
+    const list = files.filter(f => f.name.toLowerCase().includes(query.toLowerCase()));
+    return sort ? sortFileEntries(list, sort) : list;
+  }, [files, query, sort]);
+  const allVisible = useMemo(() => {
+    const flatten = (entries: FileEntryDisplay[]): FileEntryDisplay[] => entries.flatMap(f => {
+      const children = treeMode && expandedDirs.has(f.path) ? (dirChildren[f.path] ?? []) : [];
+      const ordered = sort ? sortFileEntries(children, sort) : children;
+      return [f, ...flatten(ordered)];
+    });
+    return flatten(filtered);
+  }, [filtered, dirChildren, expandedDirs, treeMode, sort]);
   const filesRef = useRef(allVisible);
   filesRef.current = allVisible;
   const lastCtxMenu = useLast(ctxMenu);
   const lastEmptyMenu = useLast(emptyMenu);
 
   const load = useCallback(async () => {
-    setLoading(true);
+    const request = ++requestRef.current;
+    setLoading(true); setError("");
     try {
-      const r = type === "remote"
+      const result = type === "remote"
         ? await invoke<FileEntry[]>("sftp_list_files", { id: sessionId, path: currentPath })
         : await invoke<FileEntry[]>("local_list_files", { path: currentPath });
-      setFiles(r.map(addDisplayFields));
-    } catch { setFiles([]); }
-    setLoading(false);
+      if (request === requestRef.current) setFiles(result.map(addDisplayFields));
+    } catch (e) {
+      if (request === requestRef.current) { setFiles([]); setError(String(e)); }
+    } finally { if (request === requestRef.current) setLoading(false); }
   }, [type, sessionId, currentPath]);
 
-  useEffect(() => { if (type === "remote" && !sessionId) return; load(); }, [type, sessionId, currentPath, refreshKey, internalRefresh, load]);
+  useEffect(() => {
+    if (type === "remote" && !sessionId) return;
+    void load();
+    return () => { requestRef.current++; };
+  }, [type, sessionId, currentPath, refreshKey, internalRefresh, load]);
 
   // Expand/collapse a folder in tree mode; children are lazy-loaded once.
   const toggleDir = useCallback(async (path: string) => {
@@ -200,20 +327,25 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
       return next;
     });
     if (dirChildren[path] || dirLoading.has(path)) return;
+    const request = requestRef.current;
     setDirLoading(prev => new Set(prev).add(path));
     try {
       const r = type === "remote"
         ? await invoke<FileEntry[]>("sftp_list_files", { id: sessionId, path })
         : await invoke<FileEntry[]>("local_list_files", { path });
+      if (request !== requestRef.current) return;
       setDirChildren(prev => ({ ...prev, [path]: r.map(addDisplayFields) }));
-    } catch {
-      setDirChildren(prev => ({ ...prev, [path]: [] }));
+    } catch (e) {
+      if (request !== requestRef.current) return;
+      showToast(`Could not open folder: ${e}`);
+      setExpandedDirs(prev => { const next = new Set(prev); next.delete(path); return next; });
+    } finally {
+      setDirLoading(prev => {
+        const next = new Set(prev);
+        next.delete(path);
+        return next;
+      });
     }
-    setDirLoading(prev => {
-      const next = new Set(prev);
-      next.delete(path);
-      return next;
-    });
   }, [type, sessionId, dirChildren, dirLoading]);
 
   // Clear selection when path changes or file list refreshes (transfers, etc.)
@@ -223,7 +355,7 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
     setExpandedDirs(new Set());
     setDirChildren({});
     setDirLoading(new Set());
-  }, [currentPath, refreshKey]);
+  }, [type, sessionId, currentPath, refreshKey, internalRefresh]);
 
   // Close context menus on outside click or Escape
   useEffect(() => {
@@ -263,7 +395,7 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
 
   const handleRowClick = useCallback((e: React.MouseEvent, path: string) => {
     if (consumeDragClick()) return;
-    if ((e.target as HTMLElement).closest('.fb-check')) return;
+    if ((e.target as HTMLElement).closest('.fb-check-cell, button')) return;
     const curFiles = filesRef.current;
     const f = curFiles.find(x => x.path === path);
     if (!f) return;
@@ -316,15 +448,16 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
   // file-drop handler while it is enabled for Finder drag-in.
   const handleRowMouseDown = useCallback((e: React.PointerEvent, path: string) => {
     if (e.button !== 0) return;
-    if ((e.target as HTMLElement).closest('.fb-check')) return;
+    if ((e.target as HTMLElement).closest('.fb-check-cell, button')) return;
     // Prevent native text selection while the pointer drag may start.
     document.body.style.userSelect = "none";
     document.body.style.webkitUserSelect = "none";
     const curFiles = filesRef.current;
     const sel = selectedRef.current;
+    const selectedVisible = curFiles.filter(ff => sel.has(ff.path));
     let payload: any[];
-    if (sel.size > 1 && sel.has(path)) {
-      const selectedFiles = curFiles.filter(ff => sel.has(ff.path));
+    if (selectedVisible.length > 1 && sel.has(path)) {
+      const selectedFiles = topLevelSelection(selectedVisible);
       payload = selectedFiles.map(ff => ({ ...ff, _src: type === "remote" ? sessionId : "local" }));
     } else {
       const f = curFiles.find(x => x.path === path);
@@ -369,11 +502,19 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
   }, []);
 
   // ── Batch operations (memoized to avoid O(n) filter on every render) ──
-  const selectedFiles = useMemo(() => allVisible.filter(f => selected.has(f.path)), [allVisible, selected]);
+  const selectedFiles = useMemo(() => topLevelSelection(allVisible.filter(f => selected.has(f.path))), [allVisible, selected]);
+  const confirmDelete = async (items: FileEntry[]) => {
+    const targets = topLevelSelection(items);
+    setCtxMenu(null);
+    if (!targets.length || !await ask(`Permanently delete ${targets.length === 1 ? `“${targets[0].name}”` : `${targets.length} items`}? This cannot be undone.`, { title: type === "remote" ? "Delete from server" : "Delete local files", kind: "warning" })) return;
+    if (targets.length === 1) onDelete?.(targets[0]); else onBatchDelete?.(targets);
+    setSelected(new Set());
+  };
 
   const renderTreeRows = (entries: FileEntryDisplay[], depth: number): React.ReactNode[] => {
     const rows: React.ReactNode[] = [];
-    for (const f of entries) {
+    const ordered = sort ? sortFileEntries(entries, sort) : entries;
+    for (const f of ordered) {
       const isExpanded = expandedDirs.has(f.path);
       rows.push(
         <TreeFileRow
@@ -409,41 +550,93 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
     return rows;
   };
 
-  if (loading) return <div className="fb-loading">Loading...</div>;
+
+
+  const toggleSort = (key: FileSortKey) => {
+    setSort(prev => prev?.key === key
+      ? { key, direction: prev.direction === "desc" ? "asc" : "desc" }
+      : { key, direction: key === "name" ? "asc" : "desc" });
+  };
+
+  const sortHeader = (key: FileSortKey, label: string, className: string, resizeCol?: keyof FileColumnWidths) => {
+    const active = sort?.key === key;
+    return (
+      <button
+        type="button"
+        className={`${className} fb-sort${active ? " active" : ""}`}
+        onClick={() => toggleSort(key)}
+        title={`Sort by ${label}${active ? (sort?.direction === "desc" ? " (descending)" : " (ascending)") : ""}`}
+        aria-label={`Sort by ${label}`}
+      >
+        <span className="fb-sort-label">{label}</span>{active && <span className="fb-sort-ind" aria-hidden="true">{sort?.direction === "desc" ? "↓" : "↑"}</span>}
+        {resizeCol && (
+          <span
+            className="fb-col-handle"
+            data-col={resizeCol}
+            role="separator"
+            aria-orientation="vertical"
+            aria-label={`Resize ${label} column`}
+            title="Drag to resize — double-click to reset"
+            onPointerDown={e => startColResize(e, resizeCol)}
+            onDoubleClick={e => { e.stopPropagation(); resetColWidth(resizeCol); }}
+            onClick={e => e.stopPropagation()}
+          />
+        )}
+      </button>
+    );
+  };
 
   return (
-    <div className="fb">
+    <div
+      className="fb"
+      aria-busy={loading}
+      style={{
+        "--fb-w-p": `${widths.perms}px`,
+        "--fb-w-o": `${widths.owner}px`,
+        "--fb-w-m": `${widths.modified}px`,
+        "--fb-w-s": `${widths.size}px`,
+      } as React.CSSProperties}
+    >
+      <div className="fb-toolbar">
+        <button className="icon-btn" onClick={up} title="Parent folder" aria-label="Parent folder"><SFSymbol name="arrow.up" size={14} fallback={<ArrowUp size={14} />} /></button>
+        <div className="fb-filter"><SFSymbol name="magnifyingglass" size={13} fallback={<Search size={13} />} /><input aria-label="Filter files" placeholder="Filter files…" value={query} onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (e.key === "Escape") setQuery(""); }} /></div>
+        <button className="icon-btn" onClick={() => setInternalRefresh(k => k + 1)} title="Refresh" aria-label="Refresh files"><SFSymbol name="arrow.clockwise" size={14} fallback={<RefreshCw size={14} />} /></button>
+      </div>
+      {error && <div className="fb-error" role="alert">{error}<button className="btn btn-sm btn-ghost" onClick={() => setInternalRefresh(k => k + 1)}>Retry</button></div>}
+      {loading && <div className="fb-loading" role="status">Loading…</div>}
       <div className="fb-hdr">
         <span className="fb-check-hdr" onClick={() => {
           // Select-all toggle: if all visible entries are selected, deselect; otherwise select all
-          const allSelected = files.length > 0 && files.every(f => selected.has(f.path));
+          const allSelected = allVisible.length > 0 && allVisible.every(f => selected.has(f.path));
           if (allSelected) {
             setSelected(new Set());
           } else {
-            setSelected(new Set(files.map(f => f.path)));
+            setSelected(new Set(allVisible.map(f => f.path)));
           }
           lastClickedRef.current = null;
-        }} title={files.length > 0 && files.every(f => selected.has(f.path)) ? "Deselect all" : "Select all"}>
-          <span className={`fb-check fb-check-all${files.length > 0 && files.every(f => selected.has(f.path)) ? " checked" : ""}${files.length > 0 && !files.every(f => selected.has(f.path)) && files.some(f => selected.has(f.path)) ? " partial" : ""}`}>
-            {files.length > 0 && files.every(f => selected.has(f.path))
+        }} title={allVisible.length > 0 && allVisible.every(f => selected.has(f.path)) ? "Deselect all" : "Select all"}>
+          <span className={`fb-check fb-check-all${allVisible.length > 0 && allVisible.every(f => selected.has(f.path)) ? " checked" : ""}${allVisible.length > 0 && !allVisible.every(f => selected.has(f.path)) && allVisible.some(f => selected.has(f.path)) ? " partial" : ""}`}>
+            {allVisible.length > 0 && allVisible.every(f => selected.has(f.path))
               ? <Check size={12} strokeWidth={3} />
-              : files.some(f => selected.has(f.path))
+              : allVisible.some(f => selected.has(f.path))
                 ? <Minus size={12} strokeWidth={3} />
                 : null}
           </span>
         </span>
-        <span className="fb-n">Name</span>
-        {showFilePermissions && <span className="fb-p">Perms</span>}
-        {showFileOwner && <span className="fb-o">Owner</span>}
-        {showFileModified && <span className="fb-m">Modified</span>}
-        {showFileSize && <span className="fb-s">Size</span>}
+        {sortHeader("name", "Name", "fb-n")}
+        {showFilePermissions && sortHeader("permissions", "Perms", "fb-p", "perms")}
+        {showFileOwner && sortHeader("owner", "Owner", "fb-o", "owner")}
+        {showFileModified && sortHeader("modified", "Modified", "fb-m", "modified")}
+        {showFileSize && sortHeader("size", "Size", "fb-s", "size")}
         <button
           className="fb-tree-toggle"
           onClick={() => setTreeMode(m => !m)}
           title={treeMode ? "Switch to flat list" : "Switch to folder tree"}
           aria-label={treeMode ? "Flat list" : "Folder tree"}
         >
-          {treeMode ? <ListTree size={13} /> : <List size={13} />}
+          {treeMode
+            ? <SFSymbol name="list.bullet.indent" size={13} fallback={<ListTree size={13} />} />
+            : <SFSymbol name="list.bullet" size={13} fallback={<List size={13} />} />}
         </button>
       </div>
       <div className="fb-body" onClick={handleBodyClick} onContextMenu={e => {
@@ -455,14 +648,15 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
         {currentPath !== "/" && (
           <div className="fb-row" onDoubleClick={up} title="Go to parent directory">
             <span className="fb-check-cell" />
-            <span className="fb-n"><Folder className="ico ico-d" size={15} />..</span>
+            <span className="fb-n"><FileItemIcon isDirectory />..</span>
             {showFilePermissions && <span className="fb-p" />}
             {showFileOwner && <span className="fb-o" />}
             {showFileModified && <span className="fb-m" />}
             {showFileSize && <span className="fb-s" />}
+            <span className="fb-toggle-spacer" aria-hidden="true" />
           </div>
         )}
-        {treeMode ? renderTreeRows(files, 0) : files.map(f => (
+        {!loading && (treeMode ? renderTreeRows(filtered, 0) : filtered.map(f => (
           <FileRow
             key={f.path}
             f={f}
@@ -477,31 +671,31 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
             onRowCtxMenu={handleRowCtxMenu}
             onRowMouseDown={handleRowMouseDown}
           />
-        ))}
-        {!files.length && !loading && <div className="fb-empty">Empty</div>}
+        )))}
+        {!filtered.length && !loading && !error && <div className="fb-empty">{query ? "No matching files" : "This folder is empty"}</div>}
       </div>
 
       {/* Batch action bar */}
-      {selected.size > 0 && (
+      {selectedFiles.length > 0 && (
         <div className="fb-batch-bar">
-          <span className="fb-batch-info">{selected.size} selected</span>
+          <span className="fb-batch-info">{selectedFiles.length} selected</span>
           <div className="fb-batch-actions">
             {type === "remote" && onBatchDownload && (
               <button className="btn btn-sm" onClick={() => { onBatchDownload(selectedFiles); setSelected(new Set()); }} title="Download selected items to local machine">
-                <Download size={12} /> Download ({selected.size})
+                <Download size={12} /> Download ({selectedFiles.length})
               </button>
             )}
             {type === "remote" && crossTargetName && onBatchTransferToRemote && (
               <button className="btn btn-sm" onClick={() => { onBatchTransferToRemote(selectedFiles); setSelected(new Set()); }} title={`Transfer selected items to ${crossTargetName}`}>
-                <ArrowRightLeft size={12} /> Transfer to {crossTargetName} ({selected.size})
+                <ArrowRightLeft size={12} /> Transfer to {crossTargetName} ({selectedFiles.length})
               </button>
             )}
             {type === "local" && onBatchUpload && (
               <button className="btn btn-sm" onClick={() => { onBatchUpload(selectedFiles); setSelected(new Set()); }} title="Upload selected items to remote server">
-                <Upload size={12} /> Upload ({selected.size})
+                <Upload size={12} /> Upload ({selectedFiles.length})
               </button>
             )}
-            <button className="btn btn-sm btn-danger" onClick={() => { onBatchDelete?.(selectedFiles); setSelected(new Set()); }} title="Delete selected items">
+            <button className="btn btn-sm btn-danger" onClick={() => { void confirmDelete(selectedFiles); }} title="Delete selected items">
               <Trash2 size={12} /> Delete
             </button>
           </div>
@@ -510,22 +704,22 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
 
       {/* Right-click context menu */}
       <SpringSurface show={!!ctxMenu} className="context-menu" style={{ left: lastCtxMenu?.x ?? 0, top: lastCtxMenu?.y ?? 0 }}>
-        {lastCtxMenu && (selected.size > 1 ? (
+        {lastCtxMenu && (selectedFiles.length > 1 ? (
           <>
-            <div className="cm-item cm-batch-label">- {selected.size} selected -</div>
+            <div className="cm-item cm-batch-label">- {selectedFiles.length} selected -</div>
             {type === "remote" && onBatchDownload && (
               <div className="cm-item" onClick={() => { onBatchDownload(selectedFiles); setCtxMenu(null); setSelected(new Set()); }} title="Download selected items to local machine">
-                <span className="cm-icon"><Download size={14} /></span>Download {selected.size} item(s)
+                <span className="cm-icon"><Download size={14} /></span>Download {selectedFiles.length} item(s)
               </div>
             )}
             {type === "remote" && crossTargetName && onBatchTransferToRemote && (
               <div className="cm-item" onClick={() => { onBatchTransferToRemote(selectedFiles); setCtxMenu(null); setSelected(new Set()); }} title={`Transfer to ${crossTargetName}`}>
-                <span className="cm-icon"><ArrowRightLeft size={14} /></span>Transfer {selected.size} item(s)
+                <span className="cm-icon"><ArrowRightLeft size={14} /></span>Transfer {selectedFiles.length} item(s)
               </div>
             )}
             {type === "local" && onBatchUpload && (
               <div className="cm-item" onClick={() => { onBatchUpload(selectedFiles); setCtxMenu(null); setSelected(new Set()); }} title="Upload selected items to remote server">
-                <span className="cm-icon"><Upload size={14} /></span>Upload {selected.size} item(s)
+                <span className="cm-icon"><Upload size={14} /></span>Upload {selectedFiles.length} item(s)
               </div>
             )}
             <div className="cm-item" onClick={() => {
@@ -536,8 +730,8 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
               <span className="cm-icon"><ClipboardCopy size={14} /></span>Copy Paths
             </div>
             <div className="cm-sep" />
-            <div className="cm-item danger" onClick={() => { onBatchDelete?.(selectedFiles); setCtxMenu(null); setSelected(new Set()); }} title="Delete selected items">
-              <span className="cm-icon"><Trash2 size={14} /></span>Delete {selected.size} item(s)
+            <div className="cm-item danger" onClick={() => { void confirmDelete(selectedFiles); }} title="Delete selected items">
+              <span className="cm-icon"><Trash2 size={14} /></span>Delete {selectedFiles.length} item(s)
             </div>
           </>
         ) : (
@@ -565,9 +759,9 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
                 }} title="Copy full path to clipboard">
                   <span className="cm-icon"><ClipboardCopy size={14} /></span>Copy Path
                 </div>
-                <div className="cm-item" onClick={() => { onCopy?.(lastCtxMenu.file); setCtxMenu(null); }} title="Copy file to clipboard (for paste within Weterm)">
+                {onCopy && <div className="cm-item" onClick={() => { onCopy(lastCtxMenu.file); setCtxMenu(null); }} title="Copy file to clipboard (for paste within Weterm)">
                   <span className="cm-icon"><ClipboardCopy size={14} /></span>Copy File
-                </div>
+                </div>}
                 {clipboardFile && (
                   <div className="cm-item" onClick={() => { onPaste?.(); setCtxMenu(null); }} title={`Paste "${clipboardFile.name}" into current directory`}>
                     <span className="cm-icon"><ClipboardCopy size={14} /></span>Paste "{clipboardFile.name}"
@@ -577,7 +771,7 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
                 <div className="cm-item" onClick={() => { onRename?.(lastCtxMenu.file); setCtxMenu(null); }} title="Rename this item">
                   <span className="cm-icon"><Pencil size={14} /></span>Rename
                 </div>
-                <div className="cm-item danger" onClick={() => { onDelete?.(lastCtxMenu.file); setCtxMenu(null); }} title="Delete this item">
+                <div className="cm-item danger" onClick={() => { void confirmDelete([lastCtxMenu.file]); }} title="Delete this item">
                   <span className="cm-icon"><Trash2 size={14} /></span>Delete
                 </div>
               </>
@@ -594,14 +788,14 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
                 }} title="Copy full path to clipboard">
                   <span className="cm-icon"><ClipboardCopy size={14} /></span>Copy Path
                 </div>
-                <div className="cm-item" onClick={() => { onCopy?.(lastCtxMenu.file); setCtxMenu(null); }} title="Copy file to clipboard (for paste within Weterm)">
+                {onCopy && <div className="cm-item" onClick={() => { onCopy(lastCtxMenu.file); setCtxMenu(null); }} title="Copy file to clipboard (for paste within Weterm)">
                   <span className="cm-icon"><ClipboardCopy size={14} /></span>Copy File
-                </div>
+                </div>}
                 <div className="cm-sep" />
                 <div className="cm-item" onClick={() => { onRename?.(lastCtxMenu.file); setCtxMenu(null); }} title="Rename this item">
                   <span className="cm-icon"><Pencil size={14} /></span>Rename
                 </div>
-                <div className="cm-item danger" onClick={() => { onDelete?.(lastCtxMenu.file); setCtxMenu(null); }} title="Delete this item">
+                <div className="cm-item danger" onClick={() => { void confirmDelete([lastCtxMenu.file]); }} title="Delete this item">
                   <span className="cm-icon"><Trash2 size={14} /></span>Delete
                 </div>
               </>
@@ -620,6 +814,7 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
 
       {/* Empty-space right-click menu */}
       <SpringSurface show={!!emptyMenu} className="context-menu" style={{ left: lastEmptyMenu?.x ?? 0, top: lastEmptyMenu?.y ?? 0 }}>
+        {clipboardFile && onPaste && <div className="cm-item" onClick={() => { onPaste(); setEmptyMenu(null); }}><ClipboardCopy size={14} /> Paste “{clipboardFile.name}”</div>}
         <div className="cm-item" onClick={() => { onNewFolder?.(); setEmptyMenu(null); }} title="Create a new folder">
           <span className="cm-icon"><FolderPlus size={14} /></span>New Folder
         </div>
@@ -630,7 +825,7 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
           <span className="cm-icon"><ClipboardCopy size={14} /></span>Copy Folder Path
         </div>
         <div className="cm-sep" />
-        <div className="cm-item" onClick={() => { onNavigate(currentPath); setEmptyMenu(null); }} title="Refresh file list">
+        <div className="cm-item" onClick={() => { setInternalRefresh(k => k + 1); setEmptyMenu(null); }} title="Refresh file list">
           <span className="cm-icon"><RefreshCw size={14} /></span>Refresh
         </div>
       </SpringSurface>

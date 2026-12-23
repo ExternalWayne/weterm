@@ -1,3 +1,4 @@
+import { ask } from "@tauri-apps/plugin-dialog";
 import { useState, useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { Terminal } from "xterm";
@@ -39,25 +40,28 @@ export default function RecapPanel({ show, onClose }: Props) {
   const termRef = useRef<Terminal | null>(null);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const eventIdxRef = useRef(0);
+  const loadRequest = useRef(0);
   const startTimeRef = useRef(0);
 
   const loadList = async () => {
     try {
       const list = await invoke<RecordingSummary[]>("list_recordings");
       setRecordings(list);
-    } catch { /* ignore */ }
+    } catch (e) { showToast(`Cannot list recordings: ${e}`); }
   };
 
   useEffect(() => {
-    if (!show) return;
+    if (!show) { stopPlayback(); loadRequest.current++; termRef.current?.dispose(); termRef.current = null; return; }
     loadList();
   }, [show]);
 
   const loadAndPlay = async (id: string) => {
     stopPlayback();
+    const request = ++loadRequest.current;
+    termRef.current?.dispose(); termRef.current = null;
     try {
       const detail = await invoke<RecordingDetail>("load_recording", { id });
-      setSelected(detail);
+      if (request === loadRequest.current) setSelected(detail);
     } catch (e) { showToast("Load failed: " + String(e)); }
   };
 
@@ -88,7 +92,7 @@ export default function RecapPanel({ show, onClose }: Props) {
       const events = selected.events;
       let idx = eventIdxRef.current;
       while (idx < events.length && events[idx].t <= elapsed) {
-        t.write(events[idx].d);
+        if (events[idx].type === "output") t.write(events[idx].d);
         idx++;
       }
       eventIdxRef.current = idx;
@@ -104,6 +108,7 @@ export default function RecapPanel({ show, onClose }: Props) {
   };
 
   const handleDelete = async (id: string) => {
+    if (!await ask("Delete this recording?", { title: "Delete recording", kind: "warning" })) return;
     try {
       await invoke("delete_recording", { id });
       if (selected?.id === id) { setSelected(null); stopPlayback(); }
@@ -137,10 +142,13 @@ export default function RecapPanel({ show, onClose }: Props) {
                 recordings.map(r => (
                   <div
                     key={r.id}
-                    className={`cp-history-item${selected?.id === r.id ? " selected" : ""}`}
-                    style={{ cursor: "pointer" }}
+                    className={`recap-card${selected?.id === r.id ? " selected" : ""}`}
                     onClick={() => loadAndPlay(r.id)}
                   >
+                    <div className="recap-cover" aria-hidden="true">
+                      <span className="recap-cover-glyph">&gt;_</span>
+                      <span className="recap-cover-play"><Play size={10} fill="currentColor" /></span>
+                    </div>
                     <div className="recap-item-info">
                       <div className="recap-item-name">{r.name}</div>
                       <div className="recap-item-meta">
@@ -153,7 +161,8 @@ export default function RecapPanel({ show, onClose }: Props) {
                     <button
                       className="tp-cancel"
                       onClick={e => { e.stopPropagation(); handleDelete(r.id); }}
-                      title="Delete"
+                      title="Delete recording"
+                       aria-label={`Delete recording ${r.session}`}
                     ><X size={12} /></button>
                   </div>
                 ))
@@ -167,9 +176,9 @@ export default function RecapPanel({ show, onClose }: Props) {
                 <div className="recap-player-bar">
                   <span className="recap-player-title">{selected.name}</span>
                   {!playing ? (
-                    <button className="btn btn-sm" onClick={startPlayback}><Play size={13} /> Play</button>
+                    <button className="recap-play-btn" onClick={startPlayback} title="Play" aria-label="Play recording"><Play size={18} fill="currentColor" /></button>
                   ) : (
-                    <button className="btn btn-sm" onClick={stopPlayback}><Square size={12} /> Stop</button>
+                    <button className="recap-play-btn playing" onClick={stopPlayback} title="Stop" aria-label="Stop playback"><Square size={15} fill="currentColor" /></button>
                   )}
                 </div>
                 <div ref={replayRef} className="recap-terminal" />

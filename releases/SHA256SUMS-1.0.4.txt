@@ -1,0 +1,2 @@
+8341b5d0c74bec2c8b4cb3aeacdb53b25bf40f8a5265014a3e7909845bdfffca  Weterm_1.0.4_aarch64.dmg
+58fd29dbce36edba1ba92e82757499a4fc48ce9aa1ecf2e6f33fba910ee6fccd  Weterm_1.0.4_x86_64.dmg

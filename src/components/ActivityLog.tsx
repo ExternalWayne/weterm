@@ -105,7 +105,9 @@ export default memo(function ActivityLog({ entries, width, maxDisplay, onDoubleC
                 <div className="al-custom-list">
                   {customCommands!
                     .filter(cmd => !q || cmd.name.toLowerCase().includes(q) || cmd.command.toLowerCase().includes(q))
-                    .map((cmd, i) => (
+                    .map((cmd, i) => {
+                    const numericName = /^\d+$/.test(cmd.name.trim());
+                    return (
                     <div
                       key={cmd.id}
                       className="al-custom-item"
@@ -113,15 +115,17 @@ export default memo(function ActivityLog({ entries, width, maxDisplay, onDoubleC
                       title={`${cmd.name}: ${cmd.command}\nDouble-click to send to terminal`}
                     >
                       <span className="al-icon al-custom-num">{i + 1}</span>
-                      <span className="al-custom-name">{cmd.name}</span>
+                      {!numericName && <span className="al-custom-name">{cmd.name}</span>}
                       <span className="al-custom-cmd">{cmd.command}</span>
                       <button
                         className="tp-cancel"
                         onClick={e => { e.stopPropagation(); onDeleteCustomCommand?.(cmd.id); }}
-                        title="Delete"
+                        title="Delete custom command"
+                        aria-label={`Delete custom command ${cmd.name}`}
                       ><X size={12} /></button>
                     </div>
-                  ))}
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="al-empty">{q ? "No matches" : "No custom commands"}</div>

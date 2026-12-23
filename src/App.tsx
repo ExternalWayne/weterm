@@ -1,12 +1,15 @@
+import { getCurrentWindow } from "@tauri-apps/api/window";
 import { lazy, Suspense, useState, useEffect, useCallback, useRef, useMemo, startTransition } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { open } from "@tauri-apps/plugin-dialog";
+import { ask } from "@tauri-apps/plugin-dialog";
 import { CircleDot, Columns2, History, LayoutGrid, Rows2, Square, ZoomIn, ZoomOut } from "lucide-react";
 import type { SessionConfig, SavedConnection, FileEntry } from "./types";
 import TopBar from "./components/TopBar";
 import FileBrowser from "./components/FileBrowser";
+import PathBar from "./components/PathBar";
+import FileItemIcon from "./components/FileItemIcon";
 import SshTerminal from "./components/SshTerminal";
 import type { SshTerminalHandle } from "./components/SshTerminal";
 import FileEditor from "./components/FileEditor";
@@ -15,7 +18,7 @@ import ResizeHandle from "./components/ResizeHandle";
 import ActivityLog from "./components/ActivityLog";
 import TaskPanel from "./components/TaskPanel";
 import SettingsModal from "./components/SettingsModal";
-import type { ActivityEntry, ActivityEntryData, AppSettings, CustomCommand } from "./types";
+import type { ActivityEntry, ActivityEntryData, AppSettings, CustomCommand, FileColumnWidths } from "./types";
 import ConnectionPickerModal from "./components/ConnectionPickerModal";
 import ConfirmReplaceModal from "./components/ConfirmReplaceModal";
 import NamePromptModal from "./components/NamePromptModal";
@@ -24,6 +27,7 @@ import ToastHost from "./components/ToastHost";
 import { progressStore, type ProgressData } from "./progressStore";
 import { showToast } from "./toastStore";
 import { Modal, useLast } from "./ui/spring";
+import { connectionKey, uniqueFileName, shellQuote, parseTheme, COLOR_KEYS, normalizeHost } from "./logic";
 import "./App.css";
 
 const RecapPanel = lazy(() => import("./components/RecapPanel"));
@@ -32,6 +36,7 @@ export interface TransferItem {
   id: string; name: string; direction: "upload" | "download";
   written: number; total: number; speed: number; eta: number;
   status: "waiting" | "transferring" | "done" | "error" | "cancelled";
+  error?: string;
   srcPath?: string; dstPath?: string;
   crossDir?: "to-top" | "to-bottom"; // cross-server transfer direction
   sessionId?: string; // which session this transfer belongs to
@@ -46,19 +51,48 @@ interface TransferCompleteEvent {
   id: string; success: boolean; error: string;
 }
 
+interface HostKeyProbe {
+  host: string;
+  port: number;
+  known: boolean;
+  challengeId: string | null;
+  keyType: string;
+  fingerprint: string;
+}
+
+function parseHostKey(hostKey: string): { username: string; host: string; port: number } | null {
+  const at = hostKey.lastIndexOf("@");
+  if (at < 0) return null;
+  const username = hostKey.slice(0, at);
+  const rest = hostKey.slice(at + 1);
+  const colon = rest.lastIndexOf(":");
+  if (colon <= 0) return { username, host: rest, port: 22 };
+  const port = Number(rest.slice(colon + 1));
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return { username, host: rest, port: 22 };
+  return { username, host: rest.slice(0, colon), port };
+}
+
 export default function App() {
   const [sessions, setSessions] = useState<Map<string, SessionConfig>>(new Map());
   const [activeId, setActiveId] = useState<string | null>(null);
-  const [localPath, setLocalPath] = useState("~/Desktop");
   const [history, setHistory] = useState<SavedConnection[]>([]);
   const [editor, setEditor] = useState<{ sessionId: string; path: string; name: string } | null>(null);
+  const editorDirtyRef = useRef(false);
+  const setEditorDirty = useCallback((dirty: boolean) => { editorDirtyRef.current = dirty; }, []);
+  const openEditor = useCallback(async (sessionId: string, path: string) => {
+    if (editorDirtyRef.current && !await ask("Discard unsaved changes before opening another file?", { title: "Unsaved changes", kind: "warning" })) return;
+    editorDirtyRef.current = false;
+    setEditor({ sessionId, path, name: path.split("/").pop() || path });
+  }, []);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [dragOver, setDragOver] = useState<"top" | "bottom" | null>(null);
-  const [dragGhost, setDragGhost] = useState<{ x: number; y: number; label: string } | null>(null);
+  const [dragGhost, setDragGhost] = useState<{ x: number; y: number; label: string; count: number; isDirectory: boolean; isLink: boolean } | null>(null);
   const [termDragOver, setTermDragOver] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   /// Prefill connection form from history click (avoids window.prompt in webview)
   const [prefillConn, setPrefillConn] = useState<SavedConnection | null>(null);
+  const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyProbe | null>(null);
+  const hostKeyDecisionRef = useRef<((accepted: boolean) => void) | null>(null);
   const [namePrompt, setNamePrompt] = useState<{
     title: string;
     label: string;
@@ -73,15 +107,26 @@ export default function App() {
   // ── Recap recording state ──
   interface RecapEvent { t: number; d: string; type: "output" | "input"; }
   const [recording, setRecording] = useState<{ sessionId: string; sessionName: string; startedAt: number; events: RecapEvent[] } | null>(null);
+  const [recordingTick, setRecordingTick] = useState(0);
   const [showRecap, setShowRecap] = useState(false);
   const recordingRef = useRef(recording);
+  const recordingStoppingRef = useRef(false);
   recordingRef.current = recording;
+  useEffect(() => {
+    const startedAt = recording?.startedAt;
+    if (!startedAt) { setRecordingTick(0); return; }
+    setRecordingTick(Date.now());
+    const timer = setInterval(() => setRecordingTick(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [recording?.startedAt]);
 
   // ── Multi-line paste confirmation ──
   const [pendingPaste, setPendingPaste] = useState<{ text: string; resolve: (ok: boolean) => void } | null>(null);
 
   // ── Custom commands ──
   const [customCommands, setCustomCommands] = useState<CustomCommand[]>([]);
+  const customCommandsRef = useRef<CustomCommand[]>([]);
+  const commandsQueue = useRef<Promise<unknown>>(Promise.resolve());
 
   // ── Notepad height ──
   const [notepadHeight, setNotepadHeight] = useState<number | null>(null);
@@ -123,12 +168,9 @@ export default function App() {
   hostKeyRef.current = activeState?.hostKey ?? null;
 
   const statusInfo: StatusInfo = {
-    cpuPercent: activeState?.remoteCpu && activeState.remoteCpu !== "--"
-      ? activeState.remoteCpu : cpuPercent,
-    memUsedGb: activeState?.remoteMemGb && activeState.remoteMemGb !== "--"
-      ? activeState.remoteMemGb : memUsedGb,
-    memTotalGb: activeState?.remoteMemTotalGb && activeState.remoteMemTotalGb !== "--"
-      ? activeState.remoteMemTotalGb : memTotalGb,
+    cpuPercent: activeState ? activeState.remoteCpu : cpuPercent,
+    memUsedGb: activeState ? activeState.remoteMemGb : memUsedGb,
+    memTotalGb: activeState ? activeState.remoteMemTotalGb : memTotalGb,
     loginTime: activeState?.loginTime ?? 0,
     connectedSince: activeState?.connectedSince ?? 0,
   };
@@ -143,15 +185,16 @@ export default function App() {
     maxSavedEntries: 10000, maxDisplayEntries: 50,
     showCpu: true, showMem: true, showLoginTime: true, showDuration: true,
     statusStyle: "text",
-    theme: "dark",
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
-    uiFontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
+    theme: "light",
+    fontFamily: "system-ui",
+    uiFontFamily: "system-ui",
     terminalFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
     notepadFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
     terminalFontSize: 13, uiFontSize: 13, notepadFontSize: 11,
     showFileMeta: true,
     showFilePermissions: true, showFileOwner: true,
     showFileModified: true, showFileSize: true,
+    fileColumnWidths: { perms: 68, owner: 48, modified: 60, size: 36 },
     showNotepadTab: true, notepadSavePath: "~/.weterm/notepad",
     activitySavePath: "~/.weterm/activity",
     showMonitorTab: false, monitorRefreshMs: 5000,
@@ -174,12 +217,6 @@ export default function App() {
       .slice(0, settings.maxDisplayEntries);
   }, [sessionStates, activeId, settings.maxDisplayEntries]);
 
-  // Filter active transfers to current session
-  const sessionTransfers = useMemo(() =>
-    transfers.filter(t => !t.sessionId || t.sessionId === activeId),
-    [transfers, activeId]
-  );
-
   // Terminal refs (per-session) for pasting text from activity log / drag-drop
   const terminalRef = useRef<SshTerminalHandle>(null);
   const terminalRefs = useRef<Record<string, SshTerminalHandle | null>>({});
@@ -187,7 +224,7 @@ export default function App() {
   const [termFontSizes, setTermFontSizes] = useState<Record<string, number>>({});
 
   // Remote clipboard for copy/paste
-  const [remoteClipboard, setRemoteClipboard] = useState<{ path: string; name: string } | null>(null);
+  const [remoteClipboard, setRemoteClipboard] = useState<{ path: string; name: string; sessionId: string; isDir: boolean } | null>(null);
 
   // ── Bottom panel (independent connection) ──
   type BottomConn = { type: "local" } | { type: "remote"; sessionId: string };
@@ -197,6 +234,11 @@ export default function App() {
   const bottomRemotePath = bottomConn.type === "remote"
     ? (sessionStates[bottomConn.sessionId]?.remotePath ?? "/")
     : "";
+  const taskSessionId = activeId ?? (bottomConn.type === "remote" ? bottomConn.sessionId : null);
+  const sessionTransfers = useMemo(() =>
+    taskSessionId ? transfers.filter(t => t.sessionId === taskSessionId) : [],
+    [transfers, taskSessionId]
+  );
 
   // Sessions shown as terminal tabs/panes (bottom-panel-only session is hidden)
   const visibleSessions = useMemo(() =>
@@ -220,42 +262,52 @@ export default function App() {
   interface ConflictState { fileName: string; copyName: string; onReplace: () => void; onRename: () => void; onCancel: () => void; }
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const lastConflict = useLast(conflict);
+  const conflictQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const pendingPasteRef = useRef<typeof pendingPaste>(null);
+  const prefillTarget = useRef<"top" | "bottom">("top");
+  const settingsQueue = useRef<Promise<unknown>>(Promise.resolve());
 
   // Save activity history whenever entries change and we have a host key
   const saveActivityToHost = useCallback((entries: ActivityEntry[], hostKey: string) => {
-    const atIdx = hostKey.lastIndexOf("@");
-    if (atIdx < 0) return;
-    const username = hostKey.slice(0, atIdx);
-    const host = hostKey.slice(atIdx + 1);
+    const parsed = parseHostKey(hostKey);
+    if (!parsed) return;
+    const { username, host, port } = parsed;
     const data: ActivityEntryData[] = entries.map(e => ({
       id: e.id, type: e.type, timestamp: e.timestamp, detail: e.detail,
     }));
     const basePath = settingsRef.current.activitySavePath || "~/.weterm/activity";
-    invoke("save_activity_history", { basePath, host, username, entries: data }).catch(() => {});
+    invoke("save_activity_history", { basePath, host, username, port, entries: data }).catch(() => {});
   }, []);
 
   const handleSaveSettings = useCallback(async (s: AppSettings) => {
     setSettings(s);
-    invoke("save_settings", { settings: s }).catch(() => {});
+    settingsRef.current = s;
+    settingsQueue.current = settingsQueue.current.catch(() => {}).then(() => invoke("save_settings", { settings: s })).catch(e => showToast(`Settings could not be saved: ${e}`));
   }, []);
 
   const handleResetDefaults = useCallback(() => {
     handleSaveSettings(DEFAULT_SETTINGS);
     // Reset CSS variables to defaults
     document.documentElement.removeAttribute("data-theme");
-    document.documentElement.setAttribute("data-theme", "dark");
+    document.documentElement.setAttribute("data-theme", "light");
+  }, [handleSaveSettings]);
+
+  // Persist file-list column widths after a drag-resize in the header
+  const handleColumnWidthsChange = useCallback((w: FileColumnWidths) => {
+    handleSaveSettings({ ...settingsRef.current, fileColumnWidths: w });
   }, [handleSaveSettings]);
 
   // Load initial data
   useEffect(() => {
-    invoke<string>("get_home_dir").then(h => setLocalPath(h + "/Desktop")).catch(() => {});
-    invoke<SavedConnection[]>("load_connections").then(h => setHistory(h)).catch(() => {});
-    invoke<AppSettings>("load_settings").then(s => setSettings(s)).catch(() => {});
-    invoke<CustomCommand[]>("load_custom_commands").then(cmds => setCustomCommands(cmds)).catch(() => {});
+    invoke<SavedConnection[]>("load_connections").then(h => { historyRef.current = h; setHistory(h); }).catch(e => showToast(`Cannot load saved connections: ${e}`));
+    invoke<AppSettings>("load_settings").then(s => setSettings({ ...DEFAULT_SETTINGS, ...s })).catch(() => {});
+    invoke<CustomCommand[]>("load_custom_commands").then(cmds => {
+      customCommandsRef.current = cmds; setCustomCommands(cmds);
+    }).catch(e => showToast(`Cannot load commands: ${e}`));
   }, []);
 
   // CSS variable keys that custom theme can override (must match SettingsModal COLOR_VARS)
-  const CUSTOM_COLOR_KEYS = ["--bg","--bg2","--bg3","--hover","--fg","--fg2","--fg3","--bd","--ac","--ac2","--red","--grn","--ylw"];
+  const CUSTOM_COLOR_KEYS = COLOR_KEYS;
 
   // Apply theme & fonts from settings
   useEffect(() => {
@@ -269,10 +321,11 @@ export default function App() {
     }
     document.documentElement.setAttribute("data-theme", resolved);
 
+    for (const key of CUSTOM_COLOR_KEYS) document.documentElement.style.removeProperty(key);
     // Apply or clear custom colors
     if (settings.theme === "custom" && settings.customColors) {
       try {
-        const colors = JSON.parse(settings.customColors);
+        const colors = parseTheme(settings.customColors);
         for (const [key, val] of Object.entries(colors)) {
           document.documentElement.style.setProperty(key, val as string);
         }
@@ -294,6 +347,14 @@ export default function App() {
       return () => mq.removeEventListener("change", handler);
     }
   }, [settings.theme, settings.uiFontSize, settings.uiFontFamily, settings.terminalFontFamily, settings.notepadFontFamily, settings.customColors]);
+
+  useEffect(() => {
+    const unlisten = listen<TransferItem>("native-transfer-started", e => {
+      const item = e.payload;
+      setTransfers(prev => prev.some(existing => existing.id === item.id) ? prev : [...prev, item]);
+    });
+    return () => { unlisten.then(f => f()); };
+  }, []);
 
   // Listen for transfer progress events.
   // Progress data (written/total/speed/eta) goes to the external progressStore
@@ -343,7 +404,7 @@ export default function App() {
               changed = true;
             }
           }
-          return changed ? (next.length > 50 ? next.slice(-50) : next) : prev;
+          return changed ? next : prev;
         });
       });
     };
@@ -364,7 +425,14 @@ export default function App() {
   useEffect(() => {
     const unlisten = listen<TransferCompleteEvent>("transfer-complete", (e) => {
       const completedId = e.payload.id;
+      setRefreshKey(k => k + 1);
       const pending = crossRef.current[completedId];
+      const finalProgress = tpBufferRef.current[completedId] ?? progressStore.getSnapshot()[completedId];
+      delete tpBufferRef.current[completedId];
+      if (finalProgress) progressStore.update(completedId, { written: finalProgress.written ?? 0, total: finalProgress.total ?? 0, speed: 0, eta: 0 });
+      const cancelled = !e.payload.success && /cancelled/i.test(e.payload.error);
+      if (!e.payload.success && !cancelled) showToast(`Transfer failed: ${e.payload.error}`);
+      if (e.payload.success) setRefreshKey(k => k + 1);
 
       if (pending && e.payload.success) {
         // Cross-server: download completed, now upload.
@@ -402,14 +470,16 @@ export default function App() {
         setTimeout(() => {
           if (isDir) {
             invoke("sftp_upload_dir", { id: targetSid, localPath: tmpPath, remotePath: remoteDest, transferId: tid2 })
-              .catch(() => {
+              .catch(error => {
+                showToast(`Transfer failed: ${error}`);
                 delete uploadTempRef.current[tid2];
                 setTransfers(prev => prev.map(t => t.id === tid2 ? { ...t, status: "error" } : t));
                 invoke("local_delete", { path: tmpPath }).catch(() => {});
               });
           } else {
             invoke("sftp_upload", { id: targetSid, localPath: tmpPath, remotePath: remoteDest, transferId: tid2 })
-              .catch(() => {
+              .catch(error => {
+                showToast(`Transfer failed: ${error}`);
                 delete uploadTempRef.current[tid2];
                 setTransfers(prev => prev.map(t => t.id === tid2 ? { ...t, status: "error" } : t));
                 invoke("local_delete", { path: tmpPath }).catch(() => {});
@@ -421,14 +491,14 @@ export default function App() {
         delete crossRef.current[completedId];
         delete tpBufferRef.current[completedId];
         progressStore.remove(completedId);
-        setTransfers(prev => prev.filter(t => t.id !== completedId));
+        setTransfers(prev => prev.map(t => t.id === completedId ? { ...t, status: cancelled ? "cancelled" : "error", error: e.payload.error } : t));
         invoke("local_delete", { path: pending.tmpPath }).catch(() => {});
       } else {
         // Regular transfer completion (single-server download/upload),
         // or cross-server upload completion.
         setTransfers(prev => prev.map(t =>
           t.id === completedId
-            ? { ...t, status: e.payload.success ? "done" : "error" }
+            ? { ...t, status: e.payload.success ? "done" : cancelled ? "cancelled" : "error", error: e.payload.error }
             : t
         ));
         // Clean up cross-server upload temp file immediately on completion
@@ -441,14 +511,21 @@ export default function App() {
             setRefreshKey(k => k + 1);
           }
         }
-        // Auto-remove completed transfers after 5 seconds
-        setTimeout(() => {
-          setTransfers(prev => prev.filter(t => t.id !== completedId));
-        }, 5_000);
+        // Keep failures visible; retain a bounded recent list without dropping active work.
+        setTransfers(prev => {
+          const finished = prev.filter(t => !["waiting", "transferring"].includes(t.status));
+          const remove = new Set(finished.slice(0, -50).map(t => t.id));
+          return prev.filter(t => !remove.has(t.id));
+        });
       }
     });
     return () => { unlisten.then(f => f()); };
   }, []);
+
+  useEffect(() => {
+    const ids = new Set(transfers.map(t => t.id));
+    for (const id of Object.keys(progressStore.getSnapshot())) if (!ids.has(id)) progressStore.remove(id);
+  }, [transfers]);
 
   // Auto-save activity history when current session's entries change
   useEffect(() => {
@@ -479,8 +556,10 @@ export default function App() {
   useEffect(() => {
     if (!activeId) return;
     let cancelled = false;
+    let busy = false;
     const pollRemote = async () => {
-      if (cancelled) return;
+      if (cancelled || busy) return;
+      busy = true;
       try {
         const raw = await invoke<string>("get_remote_system_info", { id: activeId });
         const [cpu, mem, total] = raw.split("|");
@@ -491,7 +570,7 @@ export default function App() {
             return { ...prev, [activeId]: { ...s, remoteCpu: cpu || "--", remoteMemGb: mem || "--", remoteMemTotalGb: total || "--" } };
           });
         }
-      } catch { /* remote command may fail */ }
+      } catch { /* remote command may fail */ } finally { busy = false; }
     };
     pollRemote(); // fire immediately
     const timer = setInterval(pollRemote, 4000);
@@ -510,15 +589,25 @@ export default function App() {
       const dst = idx >= 0 ? entry.detail.slice(idx + arrow.length) : "";
       const conn = `${activeSession.username}@${activeSession.host}`;
       const scp = entry.type === "download"
-        ? `scp ${conn}:${src} ${dst}`
-        : `scp ${src} ${conn}:${dst}`;
+        ? `scp -P ${activeSession.port} ${shellQuote(conn + ":" + src)} ${shellQuote(dst)}`
+        : `scp -P ${activeSession.port} ${shellQuote(src)} ${shellQuote(conn + ":" + dst)}`;
       terminalRef.current?.pasteText(scp);
     }
   }, [activeSession]);
 
   // Use refs for stable callbacks — prevents cascading re-renders
   const historyRef = useRef(history);
-  historyRef.current = history;
+  const connectionsQueue = useRef<Promise<unknown>>(Promise.resolve());
+  const updateSavedConnections = useCallback((update: (current: SavedConnection[]) => SavedConnection[]) => {
+    const pending = connectionsQueue.current.catch(() => {}).then(async () => {
+      const next = update(historyRef.current);
+      await invoke("save_connections", { list: next });
+      historyRef.current = next;
+      setHistory(next);
+    });
+    connectionsQueue.current = pending;
+    return pending;
+  }, []);
 
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
@@ -528,21 +617,61 @@ export default function App() {
   }, []);
 
   const cancelTransfer = useCallback(async (id: string) => {
-    try { await invoke("cancel_transfer", { transferId: id }); } catch {}
-    setTransfers(prev => {
-      const item = prev.find(t => t.id === id);
-      // Waiting items: remove immediately (never started)
-      if (item?.status === "waiting") return prev.filter(t => t.id !== id);
-      // Active items: mark cancelled, auto-remove after 3s
-      return prev.map(t => t.id === id ? { ...t, status: "cancelled" } : t);
-    });
-    setTimeout(() => setTransfers(prev => prev.filter(t => t.id !== id)), 3000);
+    try { await invoke("cancel_transfer", { transferId: id }); }
+    catch (e) { showToast(`Could not cancel transfer: ${e}`); }
+
   }, []);
 
   // ── Resize handlers ──
-  const handleSidebarResize = useCallback((delta: number) => {
-    setSidebarWidth(prev => Math.max(180, Math.min(500, prev + delta)));
+  const getSidebarWidthBounds = useCallback(() => {
+    const sidebar = sidebarRef.current;
+    const layout = sidebar?.parentElement;
+    if (!sidebar || !layout) return { min: 180, max: 500 };
+    const style = getComputedStyle(layout);
+    const paddingLeft = parseFloat(style.paddingLeft) || 0;
+    const paddingRight = parseFloat(style.paddingRight) || 0;
+    const contentWidth = layout.clientWidth - paddingLeft - paddingRight;
+    const gap = parseFloat(style.columnGap) || 0;
+    const visibleChildren = Array.from(layout.children).filter(child => {
+      const rect = child.getBoundingClientRect();
+      return getComputedStyle(child).display !== "none" && rect.width > 0;
+    });
+    const fixedWidth = visibleChildren.reduce((sum, child) => {
+      if (child === sidebar || child.classList.contains("main-area")) return sum;
+      return sum + child.getBoundingClientRect().width;
+    }, 0);
+    const totalGaps = gap * Math.max(0, visibleChildren.length - 1);
+    const min = 180;
+    const minMainWidth = 280;
+    const max = Math.max(min, contentWidth - totalGaps - fixedWidth - minMainWidth);
+    return { min, max };
   }, []);
+
+  const handleSidebarResize = useCallback((delta: number) => {
+    setSidebarWidth(prev => {
+      const { min, max } = getSidebarWidthBounds();
+      return Math.max(min, Math.min(max, prev + delta));
+    });
+  }, [getSidebarWidthBounds]);
+
+  // Keep the sidebar width usable while the window or right panels change size.
+  useEffect(() => {
+    const sidebar = sidebarRef.current;
+    const layout = sidebar?.parentElement;
+    if (!sidebar || !layout) return;
+    const clampSidebarWidth = () => {
+      setSidebarWidth(prev => {
+        const { min, max } = getSidebarWidthBounds();
+        return Math.max(min, Math.min(max, prev));
+      });
+    };
+    clampSidebarWidth();
+    const observer = new ResizeObserver(clampSidebarWidth);
+    observer.observe(layout);
+    const rightPanels = layout.querySelector<HTMLElement>(".right-panels");
+    if (rightPanels) observer.observe(rightPanels);
+    return () => observer.disconnect();
+  }, [getSidebarWidthBounds, settings.showCommandsTab, settings.showTasksTab, settings.showNotepadTab]);
 
   const handleRemoteResize = useCallback((delta: number) => {
     setRemoteHeight(prev => {
@@ -550,16 +679,34 @@ export default function App() {
       if (!sidebar) return prev;
       const sidebarH = sidebar.clientHeight;
       const remoteEl = sidebar.querySelector<HTMLElement>('.sidebar-section:first-child');
+      const handleEl = sidebar.querySelector<HTMLElement>('.resize-handle.horizontal');
       const currentRemoteH = prev ?? (remoteEl?.clientHeight ?? sidebarH * 0.4);
-      const historyEl = sidebar.querySelector<HTMLElement>('.sidebar-section-history');
-      const historyH = historyEl?.offsetHeight ?? 200;
-      const maxRemote = sidebarH - historyH - 140;
-      return Math.max(80, Math.min(maxRemote, currentRemoteH + delta));
+      const handleH = handleEl?.offsetHeight ?? 10;
+      const minPanel = 80;
+      const maxRemote = Math.max(minPanel, sidebarH - minPanel - handleH);
+      return Math.max(minPanel, Math.min(maxRemote, currentRemoteH + delta));
     });
   }, []);
 
+  // Keep the dragged sidebar split inside bounds when the window is resized.
+  useEffect(() => {
+    const sidebar = sidebarRef.current;
+    if (!sidebar) return;
+    const clampRemoteHeight = () => {
+      const sidebarH = sidebar.clientHeight;
+      const handleEl = sidebar.querySelector<HTMLElement>('.resize-handle.horizontal');
+      const handleH = handleEl?.offsetHeight ?? 10;
+      const maxRemote = Math.max(80, sidebarH - 80 - handleH);
+      setRemoteHeight(prev => prev === null ? null : Math.min(prev, maxRemote));
+    };
+    clampRemoteHeight();
+    const observer = new ResizeObserver(clampRemoteHeight);
+    observer.observe(sidebar);
+    return () => observer.disconnect();
+  }, []);
+
   const handleActivityLogResize = useCallback((delta: number) => {
-    setActivityLogWidth(prev => Math.max(0, Math.min(500, prev - delta)));
+    setActivityLogWidth(prev => Math.max(200, Math.min(Math.min(420, window.innerWidth * 0.35), prev - delta)));
   }, []);
 
   const handleCommandLogResize = useCallback((delta: number) => {
@@ -599,21 +746,21 @@ export default function App() {
   }, [addActivityEntry]);
 
   // ── Custom command callbacks ──
-  const handleAddCustomCommand = useCallback((name: string, command: string) => {
-    setCustomCommands(prev => {
-      const next = [...prev, { id: crypto.randomUUID(), name, command }];
-      invoke("save_custom_commands", { commands: next }).catch(() => {});
-      return next;
-    });
+  const persistCustomCommands = useCallback((next: CustomCommand[]) => {
+    customCommandsRef.current = next;
+    setCustomCommands(next);
+    commandsQueue.current = commandsQueue.current.catch(() => {}).then(() =>
+      invoke("save_custom_commands", { commands: next })
+    ).catch(e => showToast(`Cannot save commands: ${e}`));
   }, []);
 
+  const handleAddCustomCommand = useCallback((name: string, command: string) => {
+    persistCustomCommands([...customCommandsRef.current, { id: crypto.randomUUID(), name, command }]);
+  }, [persistCustomCommands]);
+
   const handleDeleteCustomCommand = useCallback((id: string) => {
-    setCustomCommands(prev => {
-      const next = prev.filter(c => c.id !== id);
-      invoke("save_custom_commands", { commands: next }).catch(() => {});
-      return next;
-    });
-  }, []);
+    persistCustomCommands(customCommandsRef.current.filter(c => c.id !== id));
+  }, [persistCustomCommands]);
 
   const handleDoubleClickCustomCommand = useCallback((cmd: CustomCommand) => {
     terminalRef.current?.pasteText(cmd.command);
@@ -633,15 +780,47 @@ export default function App() {
     });
   }, []);
 
+  const closeHostKeyPrompt = useCallback(() => {
+    setHostKeyPrompt(null);
+    const resolve = hostKeyDecisionRef.current;
+    hostKeyDecisionRef.current = null;
+    resolve?.(false);
+  }, []);
+
+  const answerHostKeyPrompt = useCallback((accepted: boolean) => {
+    setHostKeyPrompt(null);
+    const resolve = hostKeyDecisionRef.current;
+    hostKeyDecisionRef.current = null;
+    resolve?.(accepted);
+  }, []);
+
   const handleConnect = useCallback(async (config: SessionConfig, setActive = true) => {
+    const normalizedHost = normalizeHost(config.host);
+    if (normalizedHost !== config.host) config = { ...config, host: normalizedHost };
+
+    // Probe and display unknown host keys before any password/key/agent
+    // authentication is sent. The Rust side persists only the exact key the
+    // user confirms; the subsequent connection verifies it again.
+    const hostKeyCheck = await invoke<HostKeyProbe>("ssh_probe_host_key", { host: config.host, port: config.port });
+    if (!hostKeyCheck.known) {
+      if (!hostKeyCheck.challengeId) throw new Error("Host-key confirmation is missing its challenge token");
+      if (hostKeyDecisionRef.current) throw new Error("Another host-key confirmation is already open");
+      const accepted = await new Promise<boolean>(resolve => {
+        hostKeyDecisionRef.current = resolve;
+        setHostKeyPrompt(hostKeyCheck);
+      });
+      await invoke("ssh_confirm_host_key", { challengeId: hostKeyCheck.challengeId, accept: accepted });
+      if (!accepted) throw new Error("Connection cancelled; the host key was not saved");
+    }
+
     const homePath = await invoke<string>("ssh_connect", {
       id: config.id, host: config.host, port: config.port,
       username: config.username,
-      password: config.authType === "password" ? config.password : null,
+      password: config.authType !== "agent" ? config.password : null,
       keyPath: config.authType === "key" ? config.keyPath : null,
     });
     const now = Date.now();
-    const hostKey = `${config.username}@${config.host}`;
+    const hostKey = `${config.username}@${config.host}:${config.port}`;
 
     setSessions(prev => new Map(prev).set(config.id, config));
 
@@ -653,7 +832,6 @@ export default function App() {
       setActiveId(config.id);
     }
 
-    setEditor(null);
     setPrefillConn(null);
 
     // Initialize per-session state
@@ -673,14 +851,14 @@ export default function App() {
 
     // Per-host activity history: load previous commands/transfers for this host
     try {
-      const prevData: ActivityEntryData[] = await invoke("load_activity_history", { basePath: settingsRef.current.activitySavePath || "~/.weterm/activity", host: config.host, username: config.username });
+      const prevData: ActivityEntryData[] = await invoke("load_activity_history", { basePath: settingsRef.current.activitySavePath || "~/.weterm/activity", host: config.host, username: config.username, port: config.port });
       if (prevData.length > 0) {
         const maxSaved = settingsRef.current.maxSavedEntries;
         const loaded = prevData.map(e => ({ ...e, type: e.type as ActivityEntry["type"] })) as ActivityEntry[];
         setSessionStates(prevS => {
           const s = prevS[config.id];
           if (!s) return prevS;
-          const merged = [...loaded.reverse(), ...s.activity];
+          const merged = [...s.activity, ...loaded].sort((a, b) => b.timestamp - a.timestamp);
           const seen = new Set<string>();
           const deduped = merged.filter(e => { if (seen.has(e.id)) return false; seen.add(e.id); return true; });
           return { ...prevS, [config.id]: { ...s, activity: deduped.slice(0, maxSaved) } };
@@ -689,64 +867,98 @@ export default function App() {
     } catch { /* no history yet */ }
 
     // Save password to macOS Keychain (encrypted, not plaintext)
-    if (config.authType === "password" && config.password) {
-      invoke("keychain_save", { username: config.username, host: config.host, password: config.password }).catch(() => {});
+    let hasKeychainSecret = false;
+    if (config.authType !== "agent" && config.password) {
+      try { await invoke("keychain_save", { username: config.username, host: config.host, port: config.port, password: config.password }); hasKeychainSecret = true; }
+      catch (e) { showToast(`Connected, but password could not be saved: ${e}`); }
     }
 
-    const cur = historyRef.current;
-    const existing = cur.find(h => h.host === config.host && h.username === config.username);
+    await updateSavedConnections(cur => {
+    const existing = cur.find(h => connectionKey(h) === connectionKey(config));
     const saved: SavedConnection = {
       name: config.name, host: config.host, port: config.port,
       username: config.username, authType: config.authType,
       keyPath: config.authType === "key" ? config.keyPath : undefined,
-      hasKeychainSecret: config.authType === "password",
+      hasKeychainSecret,
       group: config.group?.trim() || existing?.group,
-      favorite: existing?.favorite,
+      favorite: config.favorite ?? existing?.favorite,
       order: existing?.order,
       lastUsed: Date.now(),
     };
-    const newHistory = [saved, ...cur.filter(h => h.host !== config.host || h.username !== config.username)].slice(0, 20);
-    setHistory(newHistory);
-    historyRef.current = newHistory;
-    invoke("save_connections", { list: newHistory }).catch(() => {});
+    const newHistory = [saved, ...cur.filter(h => connectionKey(h) !== connectionKey(config))];
+    return newHistory;
+    }).catch(e => showToast(`Cannot save connections: ${e}`));
 
     return homePath;
-  }, []);
+  }, [updateSavedConnections]);
 
   // Update a saved connection (edit nickname, password, host, etc.)
-  const handleUpdateConnection = useCallback((old: SavedConnection, updated: SavedConnection, newPassword?: string) => {
-    // Handle keychain: if password provided, save it; if host/user changed, clean old entry
-    if (newPassword) {
-      invoke("keychain_save", { username: updated.username, host: updated.host, password: newPassword }).catch(() => {});
-    } else if (old.hasKeychainSecret && (old.username !== updated.username || old.host !== updated.host)) {
-      // Keychain entry is keyed by username+host — if either changed with no new password, orphan old one
-      invoke("keychain_delete", { username: old.username, host: old.host }).catch(() => {});
+  const handleUpdateConnection = useCallback(async (old: SavedConnection, updated: SavedConnection, newPassword?: string) => {
+    if (connectionKey(old) !== connectionKey(updated) && historyRef.current.some(h => connectionKey(h) === connectionKey(updated))) throw new Error("This connection already exists");
+    const authChanged = old.authType !== updated.authType;
+    let password = newPassword;
+    if (!password && updated.authType !== "agent" && old.hasKeychainSecret && connectionKey(old) !== connectionKey(updated) && !authChanged) {
+      password = await invoke<string>("keychain_get", { username: old.username, host: old.host, port: old.port });
     }
-    const newHistory = history.map(h =>
-      (h.host === old.host && h.username === old.username) ? updated : h
-    );
-    setHistory(newHistory);
-    invoke("save_connections", { list: newHistory }).catch(() => {});
-  }, [history]);
+    if (password) await invoke("keychain_save", { username: updated.username, host: updated.host, port: updated.port, password });
+    const keepOldSecret = !authChanged && old.authType !== "agent" && !!old.hasKeychainSecret;
+    const saved = { ...updated, hasKeychainSecret: updated.authType !== "agent" && (!!password || keepOldSecret) };
+    await updateSavedConnections(current => {
+      if (connectionKey(old) !== connectionKey(updated) && current.some(h => connectionKey(h) === connectionKey(updated))) throw new Error("This connection already exists");
+      return current.map(h => connectionKey(h) === connectionKey(old) ? saved : h);
+    });
+    if (old.hasKeychainSecret && (connectionKey(old) !== connectionKey(updated) || updated.authType === "agent" || (authChanged && !password))) {
+      invoke("keychain_delete", { username: old.username, host: old.host, port: old.port }).catch(e => showToast(String(e)));
+    }
+  }, [updateSavedConnections]);
 
   // Delete a saved connection
-  const handleDeleteConnection = useCallback((saved: SavedConnection) => {
-    if (saved.hasKeychainSecret) {
-      invoke("keychain_delete", { username: saved.username, host: saved.host }).catch(() => {});
-    }
-    const newHistory = history.filter(h => h.host !== saved.host || h.username !== saved.username);
-    setHistory(newHistory);
-    invoke("save_connections", { list: newHistory }).catch(() => {});
-  }, [history]);
+  const handleDeleteConnection = useCallback(async (saved: SavedConnection) => {
+    try {
+      await updateSavedConnections(current => current.filter(h => connectionKey(h) !== connectionKey(saved)));
+      if (saved.hasKeychainSecret) await invoke("keychain_delete", { username: saved.username, host: saved.host, port: saved.port });
+    } catch (e) { showToast(`Cannot remove connection: ${e}`); }
+  }, [updateSavedConnections]);
 
   // Persist drag-reordered session list from the picker
   const handleReorderHistory = useCallback((ordered: SavedConnection[]) => {
-    setHistory(ordered);
-    historyRef.current = ordered;
-    invoke("save_connections", { list: ordered }).catch(() => {});
+    const order = new Map(ordered.map(s => [connectionKey(s), s.order]));
+    updateSavedConnections(current => current.map(s => order.has(connectionKey(s)) ? { ...s, order: order.get(connectionKey(s)) } : s))
+      .catch(e => showToast(`Cannot save session order: ${e}`));
+  }, [updateSavedConnections]);
+
+  const stopRecording = useCallback(async () => {
+    const rec = recordingRef.current;
+    if (!rec || rec.events.length === 0) { recordingRef.current = null; setRecording(null); return true; }
+    if (recordingStoppingRef.current) return false;
+    recordingStoppingRef.current = true;
+    // Compact before saving: merge consecutive same-type events within 200ms
+    const compacted: RecapEvent[] = [];
+    for (const e of rec.events) {
+      const last = compacted[compacted.length - 1];
+      if (last && last.type === e.type && e.t - last.t < 200) {
+        compacted[compacted.length - 1] = { ...last, d: last.d + e.d };
+      } else {
+        compacted.push({ ...e });
+      }
+    }
+    try {
+      await invoke("save_recording", {
+        id: rec.sessionId + "_" + rec.startedAt,
+        name: rec.sessionName + " " + new Date(rec.startedAt).toLocaleString(),
+        session: rec.sessionName,
+        startedAt: rec.startedAt,
+        events: compacted,
+      });
+    } catch (e) { recordingStoppingRef.current = false; showToast(`Recording could not be saved: ${e}`); return false; }
+    recordingStoppingRef.current = false;
+    if (recordingRef.current?.startedAt === rec.startedAt) { recordingRef.current = null; setRecording(null); }
+    return true;
   }, []);
 
   const handleDisconnect = useCallback(async (id: string) => {
+    if (editor?.sessionId === id && editorDirtyRef.current && !await ask("Discard unsaved remote file changes and disconnect?", { title: "Unsaved changes", kind: "warning" })) return;
+    if (recordingRef.current?.sessionId === id && !await stopRecording()) return;
     // Save activity history one last time before disconnecting
     const ss = sessionRef.current[id];
     if (ss?.hostKey) {
@@ -758,12 +970,35 @@ export default function App() {
     setTabNumbers(prev => { const n = { ...prev }; delete n[id]; return n; });
     setTermFontSizes(prev => { const n = { ...prev }; delete n[id]; return n; });
     if (activeId === id) {
-      setActiveId(null);
+      setActiveId(visibleSessions.find(s => s.id !== id)?.id ?? null);
     }
     // If bottom panel was connected to this session, revert to local
     setBottomConn(prev => prev.type === "remote" && prev.sessionId === id ? { type: "local" } : prev);
-    setEditor(null);
-  }, [activeId, saveActivityToHost]);
+    if (editor?.sessionId === id) { editorDirtyRef.current = false; setEditor(null); }
+  }, [activeId, saveActivityToHost, visibleSessions, editor, stopRecording]);
+
+  const transfersRef = useRef(transfers); transfersRef.current = transfers;
+  useEffect(() => {
+    let disposed = false;
+    let closing = false;
+    const registration = getCurrentWindow().onCloseRequested(async event => {
+      event.preventDefault();
+      if (closing || disposed) return;
+      closing = true;
+      try {
+        if (editorDirtyRef.current && !await ask("Discard unsaved remote file changes and close?", { title: "Unsaved changes", kind: "warning" })) return;
+        if (transfersRef.current.some(t => t.status === "waiting" || t.status === "transferring") && !await ask("Stop active transfers and close Weterm?", { title: "Transfers in progress", kind: "warning" })) return;
+        if (!await stopRecording()) return;
+        await settingsQueue.current;
+        await commandsQueue.current;
+        await connectionsQueue.current;
+        await Promise.allSettled(transfersRef.current.filter(t => t.status === "waiting" || t.status === "transferring").map(t => invoke("cancel_transfer", { transferId: t.id })));
+        await getCurrentWindow().destroy();
+      } catch (e) { showToast(`Cannot close window: ${e}`); }
+      finally { closing = false; }
+    });
+    return () => { disposed = true; registration.then(unlisten => unlisten()).catch(() => {}); };
+  }, [stopRecording]);
 
   // Keep terminalRef pointing at the active session's terminal in split mode
   useEffect(() => {
@@ -772,15 +1007,23 @@ export default function App() {
 
   // ── Keyboard shortcuts ──
   useEffect(() => {
+    const isMac = /Mac|iPhone|iPad|iPod/.test(navigator.platform || navigator.userAgent);
     const onKeyDown = (e: KeyboardEvent) => {
-      const mod = e.metaKey || e.ctrlKey;
+      if (e.defaultPrevented || e.shiftKey || e.altKey) return;
+      const mod = isMac ? e.metaKey && !e.ctrlKey : e.ctrlKey && !e.metaKey;
       if (!mod) return;
+      if (document.querySelector('[role="dialog"][aria-modal="true"]')) return;
+      const target = e.target as HTMLElement | null;
+      if (target) {
+        if (target.closest("input, textarea, select, [contenteditable='true'], .xterm")) return;
+        if (target.isContentEditable) return;
+      }
 
       // Cmd+, → open settings
       if (e.key === ",") { e.preventDefault(); setShowSettings(true); return; }
 
       // Only handle tab shortcuts when there are active sessions
-      const sessionIds = Array.from(sessions.keys());
+      const sessionIds = visibleSessions.map(s => s.id);
       if (sessionIds.length === 0) return;
 
       // Cmd+W → close active tab
@@ -817,11 +1060,11 @@ export default function App() {
 
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [sessions, activeId, handleDisconnect]);
+  }, [visibleSessions, activeId, handleDisconnect]);
 
   // ── Connection picker callbacks ──
   const handlePickerConnect = useCallback(async (config: SessionConfig) => {
-    if (pickerPanel === "top") {
+    if (pickerPanel !== "bottom") {
       await handleConnect(config, true);
     } else {
       // Bottom panel: connect without making it the active tab
@@ -831,42 +1074,32 @@ export default function App() {
   }, [pickerPanel, handleConnect]);
 
   const handlePickerReconnect = useCallback(async (saved: SavedConnection) => {
-    if (saved.authType === "agent") {
-      const id = crypto.randomUUID();
-      const config: SessionConfig = {
-        id, name: saved.name, host: saved.host, port: saved.port,
-        username: saved.username, authType: "agent",
-      };
-      try { await handlePickerConnect(config); } catch (e) { showToast(String(e)); }
-      return;
+    prefillTarget.current = pickerPanel === "bottom" ? "bottom" : "top";
+    const config: SessionConfig = {
+      id: crypto.randomUUID(), name: saved.name, host: saved.host, port: saved.port,
+      username: saved.username, authType: saved.authType as SessionConfig["authType"], keyPath: saved.keyPath, group: saved.group,
+    };
+    try {
+      if (saved.hasKeychainSecret && saved.authType !== "agent") {
+        try {
+          config.password = await invoke<string>("keychain_get", { username: saved.username, host: saved.host, port: saved.port });
+        } catch (e) {
+          throw new Error(`Saved password unavailable (${e}). Enter it once to migrate this connection.`);
+        }
+      }
+      if (saved.authType === "password" && !config.password) throw new Error("Enter the connection password");
+      await handlePickerConnect(config);
+    } catch (e) {
+      showToast(String(e)); setPrefillConn({ ...saved });
     }
+  }, [handlePickerConnect, pickerPanel]);
 
-    if (saved.authType === "key" && saved.keyPath) {
-      const id = crypto.randomUUID();
-      const config: SessionConfig = {
-        id, name: saved.name, host: saved.host, port: saved.port,
-        username: saved.username, authType: "key", keyPath: saved.keyPath,
-      };
-      try { await handlePickerConnect(config); } catch (e) { showToast(String(e)); }
-      return;
-    }
-
-    if (saved.authType === "password" && saved.hasKeychainSecret) {
-      try {
-        const pw = await invoke<string>("keychain_get", { username: saved.username, host: saved.host });
-        const id = crypto.randomUUID();
-        const config: SessionConfig = {
-          id, name: saved.name, host: saved.host, port: saved.port,
-          username: saved.username, authType: "password", password: pw,
-        };
-        await handlePickerConnect(config);
-        return;
-      } catch { /* fall through to prefill */ }
-    }
-
-    // Key auth or password without keychain — prefill the connection modal
-    setPrefillConn(saved);
-  }, [handlePickerConnect]);
+  const handlePrefilledConnect = useCallback(async (config: SessionConfig) => {
+    const bottom = prefillConn !== null && prefillTarget.current === "bottom";
+    await handleConnect(config, !bottom);
+    if (bottom) setBottomConn({ type: "remote", sessionId: config.id });
+    prefillTarget.current = "top";
+  }, [prefillConn, handleConnect]);
 
   const handlePickerLocal = useCallback(() => {
     if (pickerPanel === "top") {
@@ -880,31 +1113,21 @@ export default function App() {
     }
   }, [pickerPanel, activeId]);
 
-  // Right-click reconnect: disconnect then reconnect the same session, preserving path
+  // Establish the replacement before releasing the old session, so a failed reconnect keeps the tab.
   const handleReconnectSession = useCallback(async (id: string) => {
     const session = sessions.get(id);
     if (!session) return;
-    // Save current path before disconnecting
+    if (editor?.sessionId === id && editorDirtyRef.current && !await ask("Discard unsaved changes and reconnect?", { title: "Unsaved changes", kind: "warning" })) return;
     const targetPath = sessionStates[id]?.remotePath ?? "/";
-    // Save activity before disconnecting
-    const ss = sessionRef.current[id];
-    if (ss?.hostKey) saveActivityToHost(ss.activity, ss.hostKey);
-    try { await invoke("ssh_disconnect", { id }); } catch (_) {}
-    setSessions(prev => { const n = new Map(prev); n.delete(id); return n; });
-    setSessionStates(prev => { const n = { ...prev }; delete n[id]; return n; });
-    if (activeId === id) setActiveId(null);
-    // Reconnect with new ID, then restore the previous working directory
     const newId = crypto.randomUUID();
     try {
       await handleConnect({ ...session, id: newId });
-      // Override remote path after connect sets it to home
-      setSessionStates(prev => {
-        const s = prev[newId];
-        if (!s) return prev;
-        return { ...prev, [newId]: { ...s, remotePath: targetPath } };
-      });
+      if (editor?.sessionId === id) { editorDirtyRef.current = false; setEditor(null); }
+      await handleDisconnect(id);
+      setActiveId(newId);
+      setSessionStates(prev => prev[newId] ? { ...prev, [newId]: { ...prev[newId], remotePath: targetPath } } : prev);
     } catch (e) { showToast(String(e)); }
-  }, [sessions, activeId, sessionStates, handleConnect, saveActivityToHost]);
+  }, [sessions, sessionStates, handleConnect, handleDisconnect, editor]);
 
   // Clone tab: create a new connection with same settings and navigate to same path
   const handleCloneTab = useCallback(async (id: string) => {
@@ -929,14 +1152,26 @@ export default function App() {
 
   // Remote file copy/paste (Fix 6)
   const handleRemoteCopy = useCallback((file: FileEntry) => {
-    setRemoteClipboard({ path: file.path, name: file.name });
-  }, []);
+    if (activeId) setRemoteClipboard({ path: file.path, name: file.name, sessionId: activeId, isDir: file.is_dir });
+  }, [activeId]);
 
   const handleRemotePaste = useCallback(async () => {
     if (!remoteClipboard || !activeId) return;
-    const dest = remotePath + "/" + remoteClipboard.name;
+    if (remoteClipboard.sessionId !== activeId) { showToast("Use Transfer to copy between servers"); return; }
     try {
-      await invoke("ssh_execute", { id: activeId, command: `cp -r "${remoteClipboard.path}" "${dest}"` });
+      const normalize = (p: string) => {
+        const collapsed = p.replace(/\/+/g, "/");
+        return collapsed.length > 1 ? collapsed.replace(/\/+$/, "") : collapsed;
+      };
+      const files = await invoke<FileEntry[]>("sftp_list_files", { id: activeId, path: remotePath });
+      const name = uniqueFileName(remoteClipboard.name, new Set(files.map(f => f.name)), remoteClipboard.isDir);
+      const destDir = normalize(remotePath);
+      const dest = destDir === "/" ? `/${name}` : `${destDir}/${name}`;
+      const srcPath = normalize(remoteClipboard.path);
+      if (remoteClipboard.isDir && srcPath !== "/" && (dest === srcPath || dest.startsWith(srcPath + "/"))) {
+        throw new Error("Cannot copy a folder inside itself");
+      }
+      await invoke("ssh_execute", { id: activeId, command: `cp -R ${shellQuote(remoteClipboard.path)} ${shellQuote(dest)}` });
       setRefreshKey(k => k + 1);
     } catch (e) { showToast(String(e)); }
   }, [remoteClipboard, activeId, remotePath]);
@@ -951,28 +1186,45 @@ export default function App() {
     });
   }, [activeId]);
 
+  // Navigate the bottom panel (remote session or local filesystem).
+  const handleBottomNavigate = useCallback((p: string) => {
+    if (bottomConn.type === "remote") {
+      setSessionStates(prev => {
+        const s = prev[bottomConn.sessionId];
+        if (!s) return prev;
+        return { ...prev, [bottomConn.sessionId]: { ...s, remotePath: p } };
+      });
+    } else {
+      setBottomLocalPath(p);
+    }
+  }, [bottomConn]);
+
   // Returns the resolved filename (same or with " (copy)"), or null if cancelled
   const resolveConflict = useCallback(async (
     isRemote: boolean, sessionId: string | null,
     parentDir: string, fileName: string,
   ): Promise<string | null> => {
+    let existingNames: Set<string>;
     try {
       const files = isRemote && sessionId
         ? await invoke<FileEntry[]>("sftp_list_files", { id: sessionId, path: parentDir })
         : await invoke<FileEntry[]>("local_list_files", { path: parentDir });
+      existingNames = new Set(files.map(f => f.name));
       if (!files.some(f => f.name === fileName)) return fileName; // no conflict
-    } catch { return fileName; } // can't check, proceed
+    } catch (e) { showToast(`Cannot check destination: ${e}`); return null; }
 
     // Conflict exists — show modal and wait for user choice
-    return new Promise((resolve) => {
-      const copyName = fileName.replace(/(\.[^./]+)$/, ' (copy)$1') || fileName + ' (copy)';
+    const result = conflictQueue.current.catch(() => {}).then(() => new Promise<string | null>((resolve) => {
+      const copyName = uniqueFileName(fileName, existingNames);
       setConflict({
         fileName, copyName,
         onReplace: () => { setConflict(null); resolve(fileName); },
         onRename: () => { setConflict(null); resolve(copyName); },
         onCancel: () => { setConflict(null); resolve(null); },
       });
-    });
+    }));
+    conflictQueue.current = result;
+    return result;
   }, []);
 
   // ── Context menu handlers (fire-and-forget transfers) ──
@@ -984,15 +1236,15 @@ export default function App() {
     const dst = remotePath + "/" + resolvedName;
     addTransfer({ id: tid, name: `${file.path} → ${dst}`, direction: "upload", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: file.path, dstPath: dst });
     logActivity("upload", `${file.path} → ${dst}`);
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 0));
     if (file.is_dir) {
       invoke("sftp_upload_dir", { id: activeId, localPath: file.path, remotePath: dst, transferId: tid })
         .then(() => setRefreshKey(k => k + 1))
-        .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+        .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     } else {
       invoke("sftp_upload", { id: activeId, localPath: file.path, remotePath: dst, transferId: tid })
         .then(() => setRefreshKey(k => k + 1))
-        .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+        .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     }
   }, [activeId, remotePath, addTransfer, logActivity, resolveConflict]);
 
@@ -1004,15 +1256,15 @@ export default function App() {
     const dst = bottomLocalPath + "/" + resolvedName;
     addTransfer({ id: tid, name: `${file.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: file.path, dstPath: dst });
     logActivity("download", `${file.path} → ${dst}`);
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 0));
     if (file.is_dir) {
       invoke("sftp_download_dir", { id: activeId, remotePath: file.path, localPath: dst, transferId: tid })
         .then(() => setRefreshKey(k => k + 1))
-        .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+        .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     } else {
       invoke("sftp_download", { id: activeId, remotePath: file.path, localPath: dst, transferId: tid })
         .then(() => setRefreshKey(k => k + 1))
-        .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+        .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     }
   }, [activeId, bottomLocalPath, addTransfer, logActivity, resolveConflict]);
 
@@ -1025,15 +1277,15 @@ export default function App() {
     const dst = bottomLocalPath + "/" + resolvedName;
     addTransfer({ id: tid, name: `${file.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: file.path, dstPath: dst, sessionId: bottomConn.sessionId });
     logActivity("download", `${file.path} → ${dst}`);
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 0));
     if (file.is_dir) {
       invoke("sftp_download_dir", { id: bottomConn.sessionId, remotePath: file.path, localPath: dst, transferId: tid })
         .then(() => setRefreshKey(k => k + 1))
-        .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+        .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     } else {
       invoke("sftp_download", { id: bottomConn.sessionId, remotePath: file.path, localPath: dst, transferId: tid })
         .then(() => setRefreshKey(k => k + 1))
-        .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+        .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     }
   }, [bottomConn, bottomLocalPath, addTransfer, logActivity, resolveConflict]);
 
@@ -1041,33 +1293,27 @@ export default function App() {
     if (bottomConn.type !== "remote") return;
     const existingNames = await invoke<FileEntry[]>("local_list_files", { path: bottomLocalPath })
       .then(r => new Set(r.map(f => f.name)))
-      .catch(() => new Set<string>());
-    const getSafeName = (name: string): string => {
-      if (!existingNames.has(name)) { existingNames.add(name); return name; }
-      const dotIdx = name.lastIndexOf(".");
-      const base = dotIdx > 0 ? name.slice(0, dotIdx) : name;
-      const ext = dotIdx > 0 ? name.slice(dotIdx) : "";
-      let n = 1; while (existingNames.has(`${base} (${n})${ext}`)) n++;
-      const safe = `${base} (${n})${ext}`; existingNames.add(safe); return safe;
-    };
+      .catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
+    if (!existingNames) return;
+    const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
     const pending: { tid: string; file: FileEntry; dst: string }[] = [];
     for (const f of items) {
       const tid = crypto.randomUUID();
-      const dst = bottomLocalPath + "/" + getSafeName(f.name);
+      const dst = bottomLocalPath + "/" + getSafeName(f.name, f.is_dir);
       addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst, sessionId: bottomConn.sessionId });
       logActivity("download", `${f.path} → ${dst}`);
       pending.push({ tid, file: f, dst });
     }
     for (const p of pending) {
-      await new Promise(r => setTimeout(r, 500));
+      await new Promise(r => setTimeout(r, 0));
       if (p.file.is_dir) {
         invoke("sftp_download_dir", { id: bottomConn.sessionId, remotePath: p.file.path, localPath: p.dst, transferId: p.tid })
           .then(() => setRefreshKey(k => k + 1))
-          .catch(() => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t)));
+          .catch(error => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
       } else {
         invoke("sftp_download", { id: bottomConn.sessionId, remotePath: p.file.path, localPath: p.dst, transferId: p.tid })
           .then(() => setRefreshKey(k => k + 1))
-          .catch(() => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t)));
+          .catch(error => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
       }
     }
   }, [bottomConn, bottomLocalPath, addTransfer, logActivity]);
@@ -1075,7 +1321,7 @@ export default function App() {
   // ── Recap recording callbacks ──
   const handleRecordingData = useCallback((data: string, type: "output" | "input") => {
     const rec = recordingRef.current;
-    if (!rec) return;
+    if (!rec || recordingStoppingRef.current || type === "input") return;
     const t = Date.now() - rec.startedAt;
     // Merge if last event is same type and within 50ms
     setRecording(prev => {
@@ -1092,7 +1338,7 @@ export default function App() {
   }, []);
 
   const startRecording = useCallback(() => {
-    if (!activeSession) return;
+    if (!activeSession || recordingRef.current) return;
     setRecording({
       sessionId: activeSession.id,
       sessionName: `${activeSession.username}@${activeSession.host}:${activeSession.port}`,
@@ -1101,41 +1347,18 @@ export default function App() {
     });
   }, [activeSession]);
 
-  const stopRecording = useCallback(async () => {
-    const rec = recordingRef.current;
-    if (!rec || rec.events.length === 0) { setRecording(null); return; }
-    // Compact before saving: merge consecutive same-type events within 200ms
-    const compacted: RecapEvent[] = [];
-    for (const e of rec.events) {
-      const last = compacted[compacted.length - 1];
-      if (last && last.type === e.type && e.t - last.t < 200) {
-        compacted[compacted.length - 1] = { ...last, d: last.d + e.d };
-      } else {
-        compacted.push({ ...e });
-      }
-    }
-    try {
-      await invoke("save_recording", {
-        id: rec.sessionId + "_" + rec.startedAt,
-        name: rec.sessionName + " " + new Date(rec.startedAt).toLocaleString(),
-        session: rec.sessionName,
-        startedAt: rec.startedAt,
-        events: compacted,
-      });
-    } catch (e) { console.error("Save recording failed:", e); }
-    setRecording(null);
-  }, []);
 
   const handlePasteConfirm = useCallback((text: string) => {
-    return new Promise<boolean>(resolve => setPendingPaste({ text, resolve }));
+    pendingPasteRef.current?.resolve(false);
+    return new Promise<boolean>(resolve => { pendingPasteRef.current = { text, resolve }; setPendingPaste({ text, resolve }); });
   }, []);
   const confirmPaste = () => {
     pendingPaste?.resolve(true);
-    setPendingPaste(null);
+    pendingPasteRef.current = null; setPendingPaste(null);
   };
   const cancelPaste = () => {
     pendingPaste?.resolve(false);
-    setPendingPaste(null);
+    pendingPasteRef.current = null; setPendingPaste(null);
   };
 
   // ── MultiExec broadcast ──
@@ -1148,10 +1371,10 @@ export default function App() {
         await invoke("ssh_terminal_write", { id: t.id, data: trimmed + "\r" });
         ok++;
       } catch { /* skip failed targets */ }
-      addActivityEntry("command", `[MultiExec] ${t.username}@${t.host}:${t.port} → ${trimmed}`);
+      addActivityFor(t.id, "command", `[MultiExec] ${t.username}@${t.host}:${t.port} → ${trimmed}`);
     }
     showToast(`Sent to ${ok}/${targets.length} sessions`, ok === targets.length ? "info" : undefined);
-  }, [addActivityEntry]);
+  }, [addActivityFor]);
 
   const handleContextDelete = useCallback(async (file: FileEntry, type: "remote" | "local") => {
     try {
@@ -1256,33 +1479,27 @@ export default function App() {
     if (!activeId) return;
     const existingNames = await invoke<FileEntry[]>("local_list_files", { path: localDir })
       .then(r => new Set(r.map(f => f.name)))
-      .catch(() => new Set<string>());
-    const getSafeName = (name: string): string => {
-      if (!existingNames.has(name)) { existingNames.add(name); return name; }
-      const dotIdx = name.lastIndexOf(".");
-      const base = dotIdx > 0 ? name.slice(0, dotIdx) : name;
-      const ext = dotIdx > 0 ? name.slice(dotIdx) : "";
-      let n = 1; while (existingNames.has(`${base} (${n})${ext}`)) n++;
-      const safe = `${base} (${n})${ext}`; existingNames.add(safe); return safe;
-    };
+      .catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
+    if (!existingNames) return;
+    const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
     const pending: { tid: string; file: FileEntry; dst: string }[] = [];
     for (const f of items) {
       const tid = crypto.randomUUID();
-      const dst = localDir + "/" + getSafeName(f.name);
+      const dst = localDir + "/" + getSafeName(f.name, f.is_dir);
       addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst });
       logActivity("download", `${f.path} → ${dst}`);
       pending.push({ tid, file: f, dst });
     }
     for (const p of pending) {
-      await new Promise(r => setTimeout(r, 500));
+      await new Promise(r => setTimeout(r, 0));
       if (p.file.is_dir) {
         invoke("sftp_download_dir", { id: activeId, remotePath: p.file.path, localPath: p.dst, transferId: p.tid })
           .then(() => setRefreshKey(k => k + 1))
-          .catch(() => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t)));
+          .catch(error => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
       } else {
         invoke("sftp_download", { id: activeId, remotePath: p.file.path, localPath: p.dst, transferId: p.tid })
           .then(() => setRefreshKey(k => k + 1))
-          .catch(() => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t)));
+          .catch(error => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
       }
     }
   }, [activeId, addTransfer, logActivity]);
@@ -1291,50 +1508,54 @@ export default function App() {
     await startDownloadsTo(items, bottomLocalPath);
   }, [bottomLocalPath, startDownloadsTo]);
 
-  /// Fallback for dragging a remote file out of the window: let the user pick
-  /// the destination folder (Desktop, Downloads, etc.) and download there.
+  /// Start an AppKit NSFilePromiseProvider drag. Finder supplies the actual
+  /// destination URL when the user drops into any folder; no Desktop guess or
+  /// directory chooser is involved.
   const handleDragOutDownload = useCallback(async (files: FileEntry[]) => {
-    if (!activeId || files.length === 0) return;
-    const dir = await open({
-      directory: true,
-      title: "Choose Download Folder",
-      defaultPath: "~/Downloads",
-    });
-    if (!dir || Array.isArray(dir)) return;
-    await startDownloadsTo(files, dir);
-  }, [activeId, startDownloadsTo]);
+    if (files.length === 0) return;
+    const sessionId = String((files[0] as FileEntry & { _src?: string })._src || "");
+    if (!sessionId || sessionId === "local" || files.some(f => (f as FileEntry & { _src?: string })._src !== sessionId)) {
+      showToast("Could not identify the remote session for Finder download");
+      return;
+    }
+    const requests = files.map(file => ({
+      remotePath: file.path,
+      name: file.name,
+      isDir: file.is_dir && !file.permissions.startsWith("l"),
+      transferId: crypto.randomUUID(),
+    }));
+    try {
+      await invoke("start_native_file_promise_drag", { sessionId, files: requests });
+    } catch (error) {
+      showToast(`Could not start Finder download: ${error}. Use Download to choose a local destination.`);
+    }
+  }, []);
 
   const handleBatchUpload = useCallback(async (items: FileEntry[]) => {
     if (!activeId) return;
     const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: activeId, path: remotePath })
       .then(r => new Set(r.map(f => f.name)))
-      .catch(() => new Set<string>());
-    const getSafeName = (name: string): string => {
-      if (!existingNames.has(name)) { existingNames.add(name); return name; }
-      const dotIdx = name.lastIndexOf(".");
-      const base = dotIdx > 0 ? name.slice(0, dotIdx) : name;
-      const ext = dotIdx > 0 ? name.slice(dotIdx) : "";
-      let n = 1; while (existingNames.has(`${base} (${n})${ext}`)) n++;
-      const safe = `${base} (${n})${ext}`; existingNames.add(safe); return safe;
-    };
+      .catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
+    if (!existingNames) return;
+    const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
     const pending: { tid: string; file: FileEntry; dst: string }[] = [];
     for (const f of items) {
       const tid = crypto.randomUUID();
-      const dst = remotePath + "/" + getSafeName(f.name);
+      const dst = remotePath + "/" + getSafeName(f.name, f.is_dir);
       addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "upload", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst });
       logActivity("upload", `${f.path} → ${dst}`);
       pending.push({ tid, file: f, dst });
     }
     for (const p of pending) {
-      await new Promise(r => setTimeout(r, 500));
+      await new Promise(r => setTimeout(r, 0));
       if (p.file.is_dir) {
         invoke("sftp_upload_dir", { id: activeId, localPath: p.file.path, remotePath: p.dst, transferId: p.tid })
           .then(() => setRefreshKey(k => k + 1))
-          .catch(() => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t)));
+          .catch(error => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
       } else {
         invoke("sftp_upload", { id: activeId, localPath: p.file.path, remotePath: p.dst, transferId: p.tid })
           .then(() => setRefreshKey(k => k + 1))
-          .catch(() => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t)));
+          .catch(error => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
       }
     }
   }, [activeId, remotePath, addTransfer, logActivity]);
@@ -1353,7 +1574,7 @@ export default function App() {
     crossDir: "to-top" | "to-bottom",
   ) => {
     const h = await invoke<string>("get_home_dir").catch(() => "/tmp");
-    const tmpDir = h + "/weterm-temp";
+    const tmpDir = h + "/.weterm/cache/transfer-" + crypto.randomUUID();
     try { await invoke("local_create_dir", { path: tmpDir }); } catch {}
     const resolvedName = await resolveConflict(true, targetSessionId, targetRemotePath, srcName);
     if (resolvedName === null) return;
@@ -1364,23 +1585,25 @@ export default function App() {
     addTransfer({
       id: tid, name: crossName, direction: "download",
       written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
-      srcPath: srcPath, dstPath: remoteDest, crossDir,
+      srcPath: srcPath, dstPath: remoteDest, crossDir, sessionId: srcSessionId,
     });
     logActivity("download", `${srcPath} → ${remoteDest} (via temp)`);
     // Show as waiting briefly, then start
-    await new Promise(r => setTimeout(r, 500));
+    await new Promise(r => setTimeout(r, 0));
     crossRef.current[tid] = {
       targetSessionId, tmpPath, remoteDest, name: resolvedName, crossName, crossDir, isDir,
     };
     if (isDir) {
       invoke("sftp_download_dir", { id: srcSessionId, remotePath: srcPath, localPath: tmpPath, transferId: tid })
-        .catch(() => {
+        .catch(error => {
+          showToast(`Transfer failed: ${error}`);
           delete crossRef.current[tid];
           setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t));
         });
     } else {
       invoke("sftp_download", { id: srcSessionId, remotePath: srcPath, localPath: tmpPath, transferId: tid })
-        .catch(() => {
+        .catch(error => {
+          showToast(`Transfer failed: ${error}`);
           delete crossRef.current[tid];
           setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t));
         });
@@ -1409,33 +1632,27 @@ export default function App() {
     const targetName = sessions.get(bottomConn.sessionId)?.host || bottomConn.sessionId;
     const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: bottomConn.sessionId, path: bottomRemotePath })
       .then(r => new Set(r.map(f => f.name)))
-      .catch(() => new Set<string>());
-    const getSafeName = (name: string): string => {
-      if (!existingNames.has(name)) { existingNames.add(name); return name; }
-      const dotIdx = name.lastIndexOf(".");
-      const base = dotIdx > 0 ? name.slice(0, dotIdx) : name;
-      const ext = dotIdx > 0 ? name.slice(dotIdx) : "";
-      let n = 1; while (existingNames.has(`${base} (${n})${ext}`)) n++;
-      const safe = `${base} (${n})${ext}`; existingNames.add(safe); return safe;
-    };
+      .catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
+    if (!existingNames) return;
+    const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
     const pending: { file: FileEntry; tid: string; safeName: string }[] = [];
     for (const f of items) {
-      const safeName = getSafeName(f.name);
+      const safeName = getSafeName(f.name, f.is_dir);
       const tid = crypto.randomUUID();
       addTransfer({
         id: tid, name: `${f.path} → ${bottomRemotePath}/${safeName} (via ${targetName})`,
         direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
-        srcPath: f.path, dstPath: bottomRemotePath + "/" + safeName, crossDir: "to-bottom",
+        srcPath: f.path, dstPath: bottomRemotePath + "/" + safeName, crossDir: "to-bottom", sessionId: activeId,
       });
       logActivity("download", `${f.path} → ${bottomRemotePath}/${safeName} (via temp)`);
       pending.push({ file: f, tid, safeName });
     }
     const h = await invoke<string>("get_home_dir").catch(() => "/tmp");
-    const tmpDir = h + "/weterm-temp";
+    const tmpDir = h + "/.weterm/cache/transfer-" + crypto.randomUUID();
     try { await invoke("local_create_dir", { path: tmpDir }); } catch {}
     for (const p of pending) {
-      await new Promise(r => setTimeout(r, 500));
-      const tmpPath = tmpDir + "/" + p.safeName;
+      await new Promise(r => setTimeout(r, 0));
+      const tmpPath = tmpDir + "/" + p.tid + "-" + p.safeName;
       crossRef.current[p.tid] = {
         targetSessionId: bottomConn.sessionId, tmpPath,
         remoteDest: bottomRemotePath + "/" + p.safeName,
@@ -1445,13 +1662,15 @@ export default function App() {
       };
       if (p.file.is_dir) {
         invoke("sftp_download_dir", { id: activeId, remotePath: p.file.path, localPath: tmpPath, transferId: p.tid })
-          .catch(() => {
+          .catch(error => {
+            showToast(`Transfer failed: ${error}`);
             delete crossRef.current[p.tid];
             setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t));
           });
       } else {
         invoke("sftp_download", { id: activeId, remotePath: p.file.path, localPath: tmpPath, transferId: p.tid })
-          .catch(() => {
+          .catch(error => {
+            showToast(`Transfer failed: ${error}`);
             delete crossRef.current[p.tid];
             setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t));
           });
@@ -1464,33 +1683,27 @@ export default function App() {
     const targetName = sessions.get(activeId)?.host || activeId;
     const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: activeId, path: remotePath })
       .then(r => new Set(r.map(f => f.name)))
-      .catch(() => new Set<string>());
-    const getSafeName = (name: string): string => {
-      if (!existingNames.has(name)) { existingNames.add(name); return name; }
-      const dotIdx = name.lastIndexOf(".");
-      const base = dotIdx > 0 ? name.slice(0, dotIdx) : name;
-      const ext = dotIdx > 0 ? name.slice(dotIdx) : "";
-      let n = 1; while (existingNames.has(`${base} (${n})${ext}`)) n++;
-      const safe = `${base} (${n})${ext}`; existingNames.add(safe); return safe;
-    };
+      .catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
+    if (!existingNames) return;
+    const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
     const pending: { file: FileEntry; tid: string; safeName: string }[] = [];
     for (const f of items) {
-      const safeName = getSafeName(f.name);
+      const safeName = getSafeName(f.name, f.is_dir);
       const tid = crypto.randomUUID();
       addTransfer({
         id: tid, name: `${f.path} → ${remotePath}/${safeName} (via ${targetName})`,
         direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
-        srcPath: f.path, dstPath: remotePath + "/" + safeName, crossDir: "to-top" as const,
+        srcPath: f.path, dstPath: remotePath + "/" + safeName, crossDir: "to-top" as const, sessionId: bottomConn.sessionId,
       });
       logActivity("download", `${f.path} → ${remotePath}/${safeName} (via temp)`);
       pending.push({ file: f, tid, safeName });
     }
     const h = await invoke<string>("get_home_dir").catch(() => "/tmp");
-    const tmpDir = h + "/weterm-temp";
+    const tmpDir = h + "/.weterm/cache/transfer-" + crypto.randomUUID();
     try { await invoke("local_create_dir", { path: tmpDir }); } catch {}
     for (const p of pending) {
-      await new Promise(r => setTimeout(r, 500));
-      const tmpPath = tmpDir + "/" + p.safeName;
+      await new Promise(r => setTimeout(r, 0));
+      const tmpPath = tmpDir + "/" + p.tid + "-" + p.safeName;
       crossRef.current[p.tid] = {
         targetSessionId: activeId, tmpPath,
         remoteDest: remotePath + "/" + p.safeName,
@@ -1500,13 +1713,15 @@ export default function App() {
       };
       if (p.file.is_dir) {
         invoke("sftp_download_dir", { id: bottomConn.sessionId, remotePath: p.file.path, localPath: tmpPath, transferId: p.tid })
-          .catch(() => {
+          .catch(error => {
+            showToast(`Transfer failed: ${error}`);
             delete crossRef.current[p.tid];
             setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t));
           });
       } else {
         invoke("sftp_download", { id: bottomConn.sessionId, remotePath: p.file.path, localPath: tmpPath, transferId: p.tid })
-          .catch(() => {
+          .catch(error => {
+            showToast(`Transfer failed: ${error}`);
             delete crossRef.current[p.tid];
             setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: "error" } : t));
           });
@@ -1553,45 +1768,48 @@ export default function App() {
   const uploadExternalPaths = useCallback(async (targetPanel: "top" | "bottom", paths: string[]) => {
     if (!paths.length) return;
     // Avoid double-handling when both native and HTML5 drop events fire.
-    const key = JSON.stringify(paths);
-    if ((window as any).__weterm_last_ext_paths === key) return;
-    (window as any).__weterm_last_ext_paths = key;
+    const key = targetPanel + JSON.stringify(paths);
+    const previous = (window as any).__weterm_last_ext_paths;
+    if (previous?.key === key && Date.now() - previous.time < 800) return;
+    (window as any).__weterm_last_ext_paths = { key, time: Date.now() };
 
     const items: FileEntry[] = [];
-    for (const fpath of paths) {
+    for (const rawPath of paths) {
       try {
-        const parent = fpath.substring(0, fpath.lastIndexOf('/')) || '/';
-        const fname = fpath.substring(fpath.lastIndexOf('/') + 1);
+        const fpath = rawPath.replace(/\/+$/, "") || "/";
+        if (fpath === "/") continue;
+        const slash = fpath.lastIndexOf("/");
+        const parent = slash > 0 ? fpath.slice(0, slash) : "/";
+        const fname = fpath.slice(slash + 1);
+        if (!fname) continue;
         const dirFiles = await invoke<FileEntry[]>("local_list_files", { path: parent });
         const found = dirFiles.find((f: FileEntry) => f.name === fname);
         if (found) items.push(found);
       } catch { /* skip unresolvable files */ }
     }
-    if (items.length === 0) return;
+    if (items.length === 0) { showToast("Could not read the dropped items"); return; }
+    if (targetPanel === "bottom" && bottomConn.type === "local") {
+      setBottomLocalPath(items[0].is_dir ? items[0].path : items[0].path.substring(0, items[0].path.lastIndexOf("/")) || "/");
+      return;
+    }
 
     if (targetPanel === "top" && activeId) {
       const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: activeId, path: remotePath })
-        .then(r => new Set(r.map(f => f.name))).catch(() => new Set<string>());
-      const getSafeName = (name: string): string => {
-        if (!existingNames.has(name)) { existingNames.add(name); return name; }
-        const dotIdx = name.lastIndexOf(".");
-        const base = dotIdx > 0 ? name.slice(0, dotIdx) : name;
-        const ext = dotIdx > 0 ? name.slice(dotIdx) : "";
-        let n = 1; while (existingNames.has(`${base} (${n})${ext}`)) n++;
-        const safe = `${base} (${n})${ext}`; existingNames.add(safe); return safe;
-      };
+        .then(r => new Set(r.map(f => f.name))).catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
+    if (!existingNames) return;
+      const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
       for (const f of items) {
         const tid = crypto.randomUUID();
-        const dst = remotePath + "/" + getSafeName(f.name);
+        const dst = remotePath + "/" + getSafeName(f.name, f.is_dir);
         addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "upload", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst });
         logActivity("upload", `${f.path} → ${dst}`);
-        await new Promise(r => setTimeout(r, 500));
+        await new Promise(r => setTimeout(r, 0));
         if (f.is_dir) {
           invoke("sftp_upload_dir", { id: activeId, localPath: f.path, remotePath: dst, transferId: tid })
-            .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+            .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
         } else {
           invoke("sftp_upload", { id: activeId, localPath: f.path, remotePath: dst, transferId: tid })
-            .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+            .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
         }
       }
       setRefreshKey(k => k + 1);
@@ -1600,27 +1818,21 @@ export default function App() {
 
     if (targetPanel === "bottom" && bottomConn.type === "remote" && bottomConn.sessionId) {
       const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: bottomConn.sessionId, path: bottomRemotePath })
-        .then(r => new Set(r.map(f => f.name))).catch(() => new Set<string>());
-      const getSafeName = (name: string): string => {
-        if (!existingNames.has(name)) { existingNames.add(name); return name; }
-        const dotIdx = name.lastIndexOf(".");
-        const base = dotIdx > 0 ? name.slice(0, dotIdx) : name;
-        const ext = dotIdx > 0 ? name.slice(dotIdx) : "";
-        let n = 1; while (existingNames.has(`${base} (${n})${ext}`)) n++;
-        const safe = `${base} (${n})${ext}`; existingNames.add(safe); return safe;
-      };
+        .then(r => new Set(r.map(f => f.name))).catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
+    if (!existingNames) return;
+      const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
       for (const f of items) {
         const tid = crypto.randomUUID();
-        const dst = bottomRemotePath + "/" + getSafeName(f.name);
+        const dst = bottomRemotePath + "/" + getSafeName(f.name, f.is_dir);
         addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "upload", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst, sessionId: bottomConn.sessionId });
         logActivity("upload", `${f.path} → ${dst}`);
-        await new Promise(r => setTimeout(r, 500));
+        await new Promise(r => setTimeout(r, 0));
         if (f.is_dir) {
           invoke("sftp_upload_dir", { id: bottomConn.sessionId, localPath: f.path, remotePath: dst, transferId: tid })
-            .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+            .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
         } else {
           invoke("sftp_upload", { id: bottomConn.sessionId, localPath: f.path, remotePath: dst, transferId: tid })
-            .catch(() => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: "error" } : t)));
+            .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
         }
       }
       setRefreshKey(k => k + 1);
@@ -1681,7 +1893,7 @@ export default function App() {
       // Re-populate __weterm_drag from text/plain if it was cleared by dragleave
       if (!(window as any).__weterm_drag) {
         if (raw.startsWith("weterm-batch:")) {
-          try { (window as any).__weterm_drag = JSON.parse(raw.slice(14)); } catch {}
+          try { (window as any).__weterm_drag = JSON.parse(raw.slice("weterm-batch:".length)); } catch {}
         } else if (raw.startsWith("weterm:")) {
           try { (window as any).__weterm_drag = [JSON.parse(raw.slice(7))]; } catch {}
         }
@@ -1702,6 +1914,7 @@ export default function App() {
   // blocks HTML5 dataTransfer access.
   useEffect(() => {
     let unlisten: (() => void) | null = null;
+    let disposed = false;
     const zoneFromPoint = (pos: { x: number; y: number }): "top" | "bottom" | null => {
       const x = pos.x / (window.devicePixelRatio || 1);
       const y = pos.y / (window.devicePixelRatio || 1);
@@ -1725,9 +1938,9 @@ export default function App() {
       } else if (p.type === "leave") {
         setDragOver(null);
       }
-    }).then(fn => { unlisten = fn; }).catch(() => {});
+    }).then(fn => { if (disposed) fn(); else unlisten = fn; }).catch(() => {});
 
-    return () => { unlisten?.(); };
+    return () => { disposed = true; unlisten?.(); };
   }, [uploadExternalPaths]);
 
   // Pointer-based in-app drag fallback. Tauri's native file-drop handler
@@ -1742,26 +1955,19 @@ export default function App() {
     };
     const clearDrag = () => {
       (window as any).__weterm_custom_drag = null;
+      delete (window as any).__weterm_drag;
+      (window as any).__weterm_pending_download = null;
       document.body.style.cursor = "";
       document.body.style.userSelect = "";
+      document.body.style.webkitUserSelect = "";
       document.documentElement.classList.remove("drag-active");
       setDragGhost(null);
       setDragOver(null);
     };
-    const triggerDragOut = () => {
-      const c = (window as any).__weterm_custom_drag;
-      const pending = (window as any).__weterm_pending_download as any[] | undefined;
-      if (c?.moved && pending?.length) {
-        handleDragOutDownload(pending);
-        (window as any).__weterm_pending_download = null;
-      }
-      clearDrag();
-    };
-
     const onMove = (e: PointerEvent) => {
       const c = (window as any).__weterm_custom_drag;
       if (!c) return;
-      if (!c.moved && Math.hypot(e.clientX - c.startX, e.clientY - c.startY) > 3) {
+      if (!c.moved && Math.hypot(e.clientX - c.startX, e.clientY - c.startY) > 6) {
         c.moved = true;
       }
       if (c.moved) {
@@ -1775,18 +1981,25 @@ export default function App() {
         const zone = el?.closest?.("[data-drop-zone]")?.getAttribute("data-drop-zone");
         setDragOver(zone === "top" || zone === "bottom" ? zone : null);
         const payload = (window as any).__weterm_drag as any[] | undefined;
-        const label = payload?.length
-          ? payload.length > 1 ? `${payload.length} items` : (payload[0]?.name || "item")
-          : "Drag";
-        setDragGhost({ x: e.clientX + 14, y: e.clientY + 14, label });
+        const first = payload?.[0];
+        setDragGhost({
+          x: e.clientX + 14, y: e.clientY + 14,
+          label: first?.name || "Drag", count: payload?.length ?? 0,
+          isDirectory: !!first?.is_dir, isLink: !!first?.permissions?.startsWith("l"),
+        });
 
-        // Leaving the window edge is the most reliable signal that the user is
-        // trying to drag the remote file out to Finder.
+        // Initiate a real AppKit file-promise drag at the window boundary.
+        // Finder chooses the drop directory and supplies its destination URL.
         if (
-          e.clientX <= 0 || e.clientY <= 0 ||
-          e.clientX >= window.innerWidth - 1 || e.clientY >= window.innerHeight - 1
+          !c.nativeStarted &&
+          (e.clientX <= 0 || e.clientY <= 0 ||
+            e.clientX >= window.innerWidth - 1 || e.clientY >= window.innerHeight - 1)
         ) {
-          triggerDragOut();
+          const pending = (window as any).__weterm_pending_download as FileEntry[] | undefined;
+          if (pending?.length) {
+            c.nativeStarted = true;
+            void handleDragOutDownload([...pending]).finally(clearDrag);
+          }
         }
       }
     };
@@ -1803,7 +2016,8 @@ export default function App() {
           if (zone === "terminal") {
             const first = payload[0] as FileEntry | undefined;
             if (first?.path) {
-              terminalRef.current?.pasteText(first.path + " ");
+              const id = el?.closest("[data-terminal-session]")?.getAttribute("data-terminal-session");
+              if (id) terminalRefs.current[id]?.pasteText(payload.map((f: FileEntry) => shellQuote(f.path)).join(" ") + " ");
             }
           } else if (zone === "notepad") {
             const el2 = document.querySelector(".notepad-wrap");
@@ -1818,32 +2032,23 @@ export default function App() {
       clearDrag();
     };
 
-    const onLeave = () => {
-      const c = (window as any).__weterm_custom_drag;
-      const pending = (window as any).__weterm_pending_download as any[] | undefined;
-      if (c?.moved && pending?.length) {
-        markJustDragged();
-        handleDragOutDownload(pending);
-        (window as any).__weterm_pending_download = null;
-      }
-      clearDrag();
-    };
+    const onLeave = () => clearDrag();
     const onDocMouseOut = (e: MouseEvent) => {
-      if (!e.relatedTarget) triggerDragOut();
+      if (!e.relatedTarget) clearDrag();
     };
 
     document.addEventListener("pointermove", onMove);
     document.addEventListener("pointerup", onUp);
     document.addEventListener("mouseleave", onLeave);
-    window.addEventListener("blur", triggerDragOut);
-    document.addEventListener("pointercancel", triggerDragOut);
+    window.addEventListener("blur", clearDrag);
+    document.addEventListener("pointercancel", clearDrag);
     document.addEventListener("mouseout", onDocMouseOut);
     return () => {
       document.removeEventListener("pointermove", onMove);
       document.removeEventListener("pointerup", onUp);
       document.removeEventListener("mouseleave", onLeave);
-      window.removeEventListener("blur", triggerDragOut);
-      document.removeEventListener("pointercancel", triggerDragOut);
+      window.removeEventListener("blur", clearDrag);
+      document.removeEventListener("pointercancel", clearDrag);
       document.removeEventListener("mouseout", onDocMouseOut);
       if (clickSuppressTimer) clearTimeout(clickSuppressTimer);
     };
@@ -1873,7 +2078,7 @@ export default function App() {
     // Parse drag payload — single file or batch
     let droppedFiles: any[] = [];
     if (raw.startsWith("weterm-batch:")) {
-      try { droppedFiles = JSON.parse(raw.slice(14)); } catch { /* fall through */ }
+      try { droppedFiles = JSON.parse(raw.slice("weterm-batch:".length)); } catch { /* fall through */ }
     } else if (raw.startsWith("weterm:")) {
       try { droppedFiles = [JSON.parse(raw.slice(7))]; } catch { /* fall through */ }
     }
@@ -1913,11 +2118,15 @@ export default function App() {
       setTermFontSizes(prev => ({ ...prev, [s.id]: Math.max(8, Math.min(32, (prev[s.id] ?? settings.terminalFontSize) + delta)) }));
     };
     return (
-      <div key={s.id} className={`term-pane${isActive ? " active" : ""}`}>
+      <div key={s.id} data-terminal-session={s.id} className={`term-pane${isActive ? " active" : ""}`}
+        style={terminalLayout === "single" && !isActive ? { display: "none" } : undefined}
+        onFocusCapture={() => setActiveId(s.id)} onPointerDown={() => setActiveId(s.id)}>
         <div className="term-pane-head" onClick={() => setActiveId(s.id)} title="Click to make active">
           <span className="dot" />
           <span className="term-pane-name">{s.name}</span>
-          <span className="term-pane-host">{s.username}@{s.host}:{s.port}</span>
+          {s.name !== `${s.username}@${s.host}:${s.port}` && (
+            <span className="term-pane-host">{s.username}@{s.host}:{s.port}</span>
+          )}
           <span className="term-pane-zoom" onClick={e => e.stopPropagation()}>
             <button onClick={() => adjustFont(-1)} title="Decrease terminal font size" aria-label="Zoom out"><ZoomOut size={11} /></button>
             <span className="term-pane-size">{paneFontSize}</span>
@@ -1929,7 +2138,13 @@ export default function App() {
           className={`term-pane-body ${termDragOver ? "drag-over" : ""}`}
           data-drop-zone="terminal"
           onDragEnter={e => { e.preventDefault(); setTermDragOver(true); }}
-          onDragOver={e => { e.preventDefault(); e.dataTransfer.dropEffect = "copy"; }}
+          onDragOver={e => {
+            e.preventDefault();
+            e.dataTransfer.dropEffect = "copy";
+            let raw = "";
+            try { raw = e.dataTransfer.getData("text/plain"); } catch { /* WKWebView may block getData */ }
+            if (raw) dragDataRef.current = raw;
+          }}
           onDragLeave={e => {
             if (e.currentTarget === e.target || !e.currentTarget.contains(e.relatedTarget as Node)) {
               setTermDragOver(false);
@@ -1940,20 +2155,22 @@ export default function App() {
             e.preventDefault();
             let raw = "";
             try { raw = e.dataTransfer.getData("text/plain"); } catch { /* WKWebView may block getData */ }
-            raw = raw || (window as any).__weterm_drag?.raw || "";
-            let data: any = null;
-            if (raw?.startsWith("weterm:")) {
-              try { data = JSON.parse(raw.slice(7)); } catch {}
-            } else if (raw?.startsWith("weterm-batch:")) {
-              try { const arr = JSON.parse(raw.slice(14)); data = arr[0]; } catch {}
+            if (!raw) raw = dragDataRef.current || "";
+            dragDataRef.current = null;
+            let payload: any[] = [];
+            if (raw.startsWith("weterm-batch:")) {
+              try { const arr = JSON.parse(raw.slice("weterm-batch:".length)); if (Array.isArray(arr)) payload = arr; } catch {}
+            } else if (raw.startsWith("weterm:")) {
+              try { const item = JSON.parse(raw.slice(7)); if (item) payload = [item]; } catch {}
             }
-            if (!data && (window as any).__weterm_drag) {
+            if (!payload.length && (window as any).__weterm_drag) {
               const d = (window as any).__weterm_drag;
-              data = Array.isArray(d) ? d[0] : d;
+              payload = Array.isArray(d) ? d : d?.path ? [d] : [];
             }
-            if (data?.path) {
-              terminalRefs.current[s.id]?.pasteText(data.path);
-            }
+            delete (window as any).__weterm_drag;
+            (window as any).__weterm_pending_download = null;
+            const paths = payload.map((f: any) => f?.path).filter((p: unknown): p is string => typeof p === "string" && p.length > 0);
+            if (paths.length) terminalRefs.current[s.id]?.pasteText(paths.map(p => shellQuote(p)).join(" ") + " ");
           }}
         >
           <SshTerminal
@@ -1985,7 +2202,8 @@ export default function App() {
         activeId={activeId}
         prefillConn={prefillConn}
         history={history}
-        onConnect={handleConnect}
+        onConnect={handlePrefilledConnect}
+        onDismissPrefill={() => { setPrefillConn(null); prefillTarget.current = "top"; }}
         onSelect={setActiveId}
         onClose={handleDisconnect}
         onOpenSettings={() => setShowSettings(true)}
@@ -1999,14 +2217,12 @@ export default function App() {
         <div className="sidebar" ref={sidebarRef} style={{ width: sidebarWidth }}>
           {/* ── Top panel (drives terminal) ── */}
           <div className="sidebar-section" style={remoteHeight !== null ? { flex: `0 0 ${remoteHeight}px` } : { flex: 1 }}>
-            <div className="sidebar-section-header cp-header" title="Click to change connection" onClick={() => setPickerPanel("top")} style={{flexDirection:"column",alignItems:"stretch",gap:2,padding:"4px 8px"}}>
-              <div className="cp-header-row1">
+            <div className="sidebar-section-header cp-header" onClick={e => { if (!(e.target as HTMLElement).closest(".path-bar")) setPickerPanel("top"); }}>
+              <div className="cp-header-row1" title={activeSession ? `${activeSession.username}@${activeSession.host} — click to change connection` : "Click to change connection"}>
                 <span className="cp-header-dot cp-dot-top" data-connected={!!activeSession} />
                 <span className="cp-header-text-top">{activeSession ? `${activeSession.username}@${activeSession.host}` : "Remote (None)"}</span>
               </div>
-              <div className="cp-header-row2" onClick={e => { e.stopPropagation(); navigator.clipboard.writeText(activeSession ? remotePath : localPath); }}>
-                {activeSession ? remotePath : localPath}
-              </div>
+              {activeSession && <PathBar type="remote" currentPath={remotePath} onNavigate={handleNavigate} />}
             </div>
             <div
               className={`sidebar-body drop-zone ${dragOver === "top" ? "drag-over" : ""}`}
@@ -2016,7 +2232,7 @@ export default function App() {
               onDrop={e => handleDrop("top", e)}
             >
               {activeSession ? (
-                <FileBrowser type="remote" sessionId={activeSession.id} currentPath={remotePath} refreshKey={refreshKey} onNavigate={handleNavigate} onOpenFile={(s, p) => setEditor({ sessionId: s, path: p, name: p.split("/").pop() || p })} onDownload={handleContextDownload} onDelete={(f) => handleContextDelete(f, "remote")} onCopy={handleRemoteCopy} onPaste={handleRemotePaste} clipboardFile={remoteClipboard} onBatchDownload={handleBatchDownload} onBatchDelete={(files) => handleBatchDeleteRemote(files, activeSession.id)} crossTargetName={bottomConn.type === "remote" ? (() => { const s = sessions.get(bottomConn.sessionId); return s ? `${s.username}@${s.host}` : ""; })() : undefined} onTransferToRemote={handleTopCrossTransfer} onBatchTransferToRemote={handleTopCrossTransferBatch} onRename={(f) => handleRemoteRename(f)} onNewFolder={handleRemoteNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} />
+                <FileBrowser type="remote" sessionId={activeSession.id} currentPath={remotePath} refreshKey={refreshKey} onNavigate={handleNavigate} onOpenFile={openEditor} onDownload={handleContextDownload} onDelete={(f) => handleContextDelete(f, "remote")} onCopy={handleRemoteCopy} onPaste={handleRemotePaste} clipboardFile={remoteClipboard} onBatchDownload={handleBatchDownload} onBatchDelete={(files) => handleBatchDeleteRemote(files, activeSession.id)} crossTargetName={bottomConn.type === "remote" ? (() => { const s = sessions.get(bottomConn.sessionId); return s ? `${s.username}@${s.host}` : ""; })() : undefined} onTransferToRemote={handleTopCrossTransfer} onBatchTransferToRemote={handleTopCrossTransferBatch} onRename={(f) => handleRemoteRename(f)} onNewFolder={handleRemoteNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} fileColumnWidths={settings.fileColumnWidths} onColumnWidthsChange={handleColumnWidthsChange} />
               ) : (
                 <div className="fb-empty">Click header to connect</div>
               )}
@@ -2027,8 +2243,10 @@ export default function App() {
 
           {/* ── Bottom panel (independent connection) ── */}
           <div className="sidebar-section" style={{ flex: 1 }}>
-            <div className="sidebar-section-header cp-header" title="Click to change connection" onClick={() => setPickerPanel("bottom")} style={{flexDirection:"column",alignItems:"stretch",gap:2,padding:"4px 8px"}}>
-              <div className="cp-header-row1">
+            <div className="sidebar-section-header cp-header" onClick={e => { if (!(e.target as HTMLElement).closest(".path-bar")) setPickerPanel("bottom"); }}>
+              <div className="cp-header-row1" title={bottomConn.type === "remote"
+                ? (() => { const s = sessions.get(bottomConn.sessionId); return s ? `${s.username}@${s.host} — click to change connection` : "Click to change connection"; })()
+                : "Local Files — click to change connection"}>
                 <span className="cp-header-dot cp-dot-bottom" data-connected={bottomConn.type === "remote"} />
                 <span className="cp-header-text-bottom">
                   {bottomConn.type === "remote"
@@ -2036,9 +2254,11 @@ export default function App() {
                     : "Local Files"}
                 </span>
               </div>
-              <div className="cp-header-row2" onClick={e => { e.stopPropagation(); navigator.clipboard.writeText(bottomConn.type === "remote" ? bottomRemotePath : bottomLocalPath); }}>
-                {bottomConn.type === "remote" ? bottomRemotePath : bottomLocalPath}
-              </div>
+              <PathBar
+                type={bottomConn.type === "remote" ? "remote" : "local"}
+                currentPath={bottomConn.type === "remote" ? bottomRemotePath : bottomLocalPath}
+                onNavigate={handleBottomNavigate}
+              />
             </div>
             <div
               className={`sidebar-body drop-zone ${dragOver === "bottom" ? "drag-over" : ""}`}
@@ -2048,22 +2268,16 @@ export default function App() {
               onDrop={e => handleDrop("bottom", e)}
             >
               {bottomConn.type === "remote" ? (
-                <FileBrowser type="remote" sessionId={bottomConn.sessionId} currentPath={bottomRemotePath} refreshKey={refreshKey} onNavigate={(p) => {
-                  setSessionStates(prev => {
-                    const s = prev[bottomConn.sessionId];
-                    if (!s) return prev;
-                    return { ...prev, [bottomConn.sessionId]: { ...s, remotePath: p } };
-                  });
-                }} onOpenFile={(s, p) => setEditor({ sessionId: s, path: p, name: p.split("/").pop() || p })} onDownload={handleBottomContextDownload} onDelete={(f) => {
+                <FileBrowser type="remote" sessionId={bottomConn.sessionId} currentPath={bottomRemotePath} refreshKey={refreshKey} onNavigate={handleBottomNavigate} onOpenFile={openEditor} onDownload={handleBottomContextDownload} onDelete={(f) => {
                   invoke("sftp_delete", { id: bottomConn.sessionId, path: f.path }).then(() => setRefreshKey(k => k + 1)).catch(e => showToast(String(e)));
                 }} onBatchDownload={handleBottomBatchDownload} onBatchDelete={async (files) => {
                   for (const f of files) {
                     try { await invoke("sftp_delete", { id: bottomConn.sessionId, path: f.path }); } catch (e) { showToast(String(e)); return; }
                   }
                   setRefreshKey(k => k + 1);
-                }} crossTargetName={activeSession ? `${activeSession.username}@${activeSession.host}` : undefined} onTransferToRemote={handleBottomCrossTransfer} onBatchTransferToRemote={handleBottomCrossTransferBatch} onRename={(f) => handleBottomRemoteRename(f)} onNewFolder={handleBottomRemoteNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} />
+                }} crossTargetName={activeSession ? `${activeSession.username}@${activeSession.host}` : undefined} onTransferToRemote={handleBottomCrossTransfer} onBatchTransferToRemote={handleBottomCrossTransferBatch} onRename={(f) => handleBottomRemoteRename(f)} onNewFolder={handleBottomRemoteNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} fileColumnWidths={settings.fileColumnWidths} onColumnWidthsChange={handleColumnWidthsChange} />
               ) : (
-                <FileBrowser type="local" sessionId="" currentPath={bottomLocalPath} refreshKey={refreshKey} onNavigate={setBottomLocalPath} onUpload={handleContextUpload} onDelete={(f) => handleContextDelete(f, "local")} onBatchUpload={handleBatchUpload} onBatchDelete={handleBatchDeleteLocal} onRename={(f) => handleLocalRename(f)} onNewFolder={handleLocalNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} />
+                <FileBrowser type="local" sessionId="" currentPath={bottomLocalPath} refreshKey={refreshKey} onNavigate={handleBottomNavigate} onUpload={handleContextUpload} onDelete={(f) => handleContextDelete(f, "local")} onBatchUpload={handleBatchUpload} onBatchDelete={handleBatchDeleteLocal} onRename={(f) => handleLocalRename(f)} onNewFolder={handleLocalNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} fileColumnWidths={settings.fileColumnWidths} onColumnWidthsChange={handleColumnWidthsChange} />
               )}
             </div>
           </div>
@@ -2081,11 +2295,11 @@ export default function App() {
                   <button className={`seg-btn${terminalLayout === "horizontal" ? " active" : ""}`} onClick={() => setTerminalLayout("horizontal")} title="Horizontal split" aria-label="Horizontal"><Rows2 size={11} /></button>
                   <button className={`seg-btn${terminalLayout === "grid" ? " active" : ""}`} onClick={() => setTerminalLayout("grid")} title="Grid" aria-label="Grid"><LayoutGrid size={11} /></button>
                 </div>
-                {recording && recording.sessionId === activeId ? (
+                {recording ? (
                   <>
                     <span className="rec-dot" />
                     <span className="rec-label">REC</span>
-                    <span className="rec-time">{Math.floor((Date.now() - recording.startedAt) / 1000)}s</span>
+                    <span className="rec-time">{Math.max(0, Math.floor((Math.max(recordingTick, recording.startedAt) - recording.startedAt) / 1000))}s</span>
                     <button className="btn btn-sm btn-danger rec-btn-start" onClick={stopRecording} title="Stop recording"><Square size={12} /> Stop</button>
                   </>
                 ) : (
@@ -2096,15 +2310,13 @@ export default function App() {
                 )}
               </div>
               <div className={`term-workspace ${terminalLayout}`}>
-                {(terminalLayout === "single" || visibleSessions.length === 0) && activeSession
-                  ? renderTerminalPane(activeSession)
-                  : visibleSessions.map(s => renderTerminalPane(s))}
+                {visibleSessions.map(s => renderTerminalPane(s))}
               </div>
             </div>
           )}
           {editor && (
             <div className="editor-overlay">
-              <FileEditor sessionId={editor.sessionId} path={editor.path} fileName={editor.name} onClose={() => setEditor(null)} onSaved={() => setEditor(null)} />
+              <FileEditor key={`${editor.sessionId}:${editor.path}`} sessionId={editor.sessionId} path={editor.path} fileName={editor.name} onClose={() => { editorDirtyRef.current = false; setEditor(null); }} onDirtyChange={setEditorDirty} onSaved={() => setRefreshKey(k => k + 1)} />
             </div>
           )}
           {!editor && !(activeSession || visibleSessions.length > 0) && (
@@ -2113,6 +2325,8 @@ export default function App() {
                 <img src="/weterm-blink.gif" alt="" className="welcome-logo" />
                 <h1>Weterm</h1>
               </div>
+              <p>Secure shell, files, and notes in one workspace.</p>
+              <button className="btn welcome-connect" onClick={() => setPickerPanel("top")}>New connection</button>
               {history.length > 0 ? (
                 <div className="welcome-history">
                   <div className="welcome-history-title">Recent Connections</div>
@@ -2120,41 +2334,18 @@ export default function App() {
                     <div
                       key={i}
                       className="welcome-history-item"
-                      onDoubleClick={async () => {
-                        try {
-                          if (conn.authType === "password" && conn.hasKeychainSecret) {
-                            const pw = await invoke<string>("keychain_get", { username: conn.username, host: conn.host });
-                            await handleConnect({
-                              id: crypto.randomUUID(),
-                              name: `${conn.username}@${conn.host}:${conn.port}`,
-                              host: conn.host,
-                              port: conn.port,
-                              username: conn.username,
-                              authType: "password",
-                              password: pw,
-                            });
-                          } else {
-                            await handleConnect({
-                              id: crypto.randomUUID(),
-                              name: `${conn.username}@${conn.host}:${conn.port}`,
-                              host: conn.host,
-                              port: conn.port,
-                              username: conn.username,
-                              authType: conn.authType as any,
-                              keyPath: conn.keyPath,
-                            });
-                          }
-                        } catch (e) { showToast(String(e)); }
-                      }}
+                      role="button" tabIndex={0}
+                      onKeyDown={e => { if (e.key === "Enter") void handlePickerReconnect(conn); }}
+                      onDoubleClick={() => handlePickerReconnect(conn)}
                       title={`Double-click to connect to ${conn.username}@${conn.host}`}
                     >
-                      <span className="wh-dot">●</span>
-                      <span>{conn.username}@<b>{conn.host}</b>:{conn.port}</span>
+                      <span className="wh-cover" aria-hidden="true">{(conn.name || conn.host || "?").trim().slice(0, 1).toUpperCase()}</span>
+                      <span><b>{conn.name}</b><small className="wh-addr"><span className="wh-host">{conn.username}@{conn.host}</span><span className="wh-port">:{conn.port}</span></small></span>
                     </div>
                   ))}
                 </div>
               ) : (
-                <p>Click the top panel header (Remote) to connect</p>
+                <p className="welcome-hint">Connect with a password, private key, or SSH agent.</p>
               )}
             </div>
           )}
@@ -2214,6 +2405,7 @@ export default function App() {
       </div>
       <BottomBar
         statusInfo={statusInfo}
+        transfers={transfers}
         isConnected={!!activeSession}
         showCpu={settings.showCpu}
         showMem={settings.showMem}
@@ -2223,8 +2415,10 @@ export default function App() {
       />
       <ToastHost />
       {dragGhost && (
-        <div className="drag-ghost" style={{ left: dragGhost.x, top: dragGhost.y }}>
-          {dragGhost.label}
+        <div className="drag-ghost" aria-hidden="true" style={{ transform: `translate3d(${dragGhost.x}px, ${dragGhost.y}px, 0)` }}>
+          <FileItemIcon isDirectory={dragGhost.isDirectory} isLink={dragGhost.isLink} />
+          <span className="drag-ghost-label">{dragGhost.label}</span>
+          {dragGhost.count > 1 && <span className="drag-ghost-count">{dragGhost.count}</span>}
         </div>
       )}
       <SettingsModal
@@ -2276,6 +2470,30 @@ export default function App() {
         <div className="cp-form-actions" style={{ justifyContent: "flex-end" }}>
           <button className="btn btn-sm btn-ghost" onClick={cancelPaste}>Cancel</button>
           <button className="btn btn-sm" onClick={confirmPaste}>Paste</button>
+        </div>
+      </Modal>
+      <Modal
+        show={!!hostKeyPrompt}
+        onClose={closeHostKeyPrompt}
+        maxWidth={520}
+        className="host-key-modal"
+        aria-label="Verify SSH host key"
+      >
+        <div className="settings-header">
+          <h3>Verify Server Identity</h3>
+        </div>
+        <p className="host-key-intro">
+          This server key is not trusted yet. Compare the fingerprint with the server administrator or another trusted channel before continuing.
+        </p>
+        <dl className="host-key-details">
+          <div><dt>Server</dt><dd>{hostKeyPrompt?.host}:{hostKeyPrompt?.port}</dd></div>
+          <div><dt>Key type</dt><dd>{hostKeyPrompt?.keyType}</dd></div>
+          <div><dt>SHA-256 fingerprint</dt><dd><code>{hostKeyPrompt?.fingerprint}</code></dd></div>
+        </dl>
+        <p className="host-key-warning">The password or private key will not be sent until you trust this exact key. If you are unsure, choose “Not Now”.</p>
+        <div className="host-key-actions">
+          <button className="btn btn-sm btn-ghost" onClick={closeHostKeyPrompt}>Not Now</button>
+          <button className="btn btn-sm" onClick={() => answerHostKeyPrompt(true)}>Trust and Connect</button>
         </div>
       </Modal>
       <Suspense fallback={null}>

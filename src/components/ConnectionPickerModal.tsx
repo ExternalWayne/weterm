@@ -1,8 +1,10 @@
+import { normalizeHost, parseQuickConnection, validateConnection } from "../logic";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronRight, Folder, HardDrive, Pencil, Plus, Star, X } from "lucide-react";
 import type { SavedConnection, SessionConfig } from "../types";
 import { Modal } from "../ui/spring";
+import SFSymbol from "./SFSymbol";
 
 interface Props {
   show: boolean;
@@ -10,7 +12,7 @@ interface Props {
   history: SavedConnection[];
   onConnect: (config: SessionConfig) => Promise<void>;
   onReconnect: (saved: SavedConnection) => void;
-  onUpdateConnection?: (old: SavedConnection, updated: SavedConnection, newPassword?: string) => void;
+  onUpdateConnection?: (old: SavedConnection, updated: SavedConnection, newPassword?: string) => Promise<void>;
   onDeleteConnection?: (saved: SavedConnection) => void;
   onReorder?: (ordered: SavedConnection[]) => void;
   onLocal: () => void;
@@ -20,21 +22,6 @@ interface Props {
 
 const GROUP_NONE = "Ungrouped";
 const groupOf = (s: SavedConnection) => s.group?.trim() || GROUP_NONE;
-const keyOf = (s: SavedConnection) => `${s.username}@${s.host}:${s.port}`;
-
-function parseQuick(raw: string) {
-  const s = raw.trim().replace(/^ssh:\/\//, "");
-  const at = s.lastIndexOf("@");
-  const userPart = at >= 0 ? s.slice(0, at) : "";
-  const hostPort = at >= 0 ? s.slice(at + 1) : s;
-  const colon = hostPort.lastIndexOf(":");
-  const hasPort = colon >= 0 && /^\d+$/.test(hostPort.slice(colon + 1));
-  return {
-    user: userPart,
-    host: hasPort ? hostPort.slice(0, colon) : hostPort,
-    port: hasPort ? parseInt(hostPort.slice(colon + 1), 10) : 22,
-  };
-}
 
 function SessionRow({ s, onDouble, onEdit, onDelete, onToggleFav, draggable, onDragStart, onDrop }: {
   s: SavedConnection;
@@ -53,6 +40,8 @@ function SessionRow({ s, onDouble, onEdit, onDelete, onToggleFav, draggable, onD
       onDragStart={e => { e.stopPropagation(); onDragStart(); }}
       onDragOver={e => e.preventDefault()}
       onDrop={e => { e.preventDefault(); e.stopPropagation(); onDrop(); }}
+      role="button" tabIndex={0}
+      onKeyDown={e => { if (e.target === e.currentTarget && e.key === "Enter") onDouble(); }}
       onDoubleClick={onDouble}
       title="Double-click to connect · drag to reorder"
     >
@@ -60,14 +49,15 @@ function SessionRow({ s, onDouble, onEdit, onDelete, onToggleFav, draggable, onD
         className={`cp-fav${s.favorite ? " on" : ""}`}
         onClick={e => { e.stopPropagation(); onToggleFav(); }}
         title={s.favorite ? "Remove from favorites" : "Add to favorites"}
+        aria-label={s.favorite ? `Remove ${s.name} from favorites` : `Add ${s.name} to favorites`}
       >
-        <Star size={12} fill={s.favorite ? "currentColor" : "none"} />
+        <SFSymbol name={s.favorite ? "star.fill" : "star"} size={12} fallback={<Star size={12} fill={s.favorite ? "currentColor" : "none"} />} />
       </button>
-      <Folder className="ico ico-d" size={15} />
+      <SFSymbol name="folder" size={15} className="ico ico-d" fallback={<Folder className="ico ico-d" size={15} />} />
       <span className="cp-h-name">{s.name}</span>
       <span className="cp-h-detail">{s.username}@{s.host}:{s.port}</span>
-      <button className="cp-history-edit" onClick={e => { e.stopPropagation(); onEdit(); }} title="Edit connection"><Pencil size={12} /></button>
-      <button className="cp-history-del" onClick={e => { e.stopPropagation(); onDelete(); }} title="Delete connection"><X size={12} /></button>
+      <button className="cp-history-edit" onClick={e => { e.stopPropagation(); onEdit(); }} title="Edit connection" aria-label={`Edit ${s.name}`}><SFSymbol name="pencil" size={12} fallback={<Pencil size={12} />} /></button>
+      <button className="cp-history-del" onClick={e => { e.stopPropagation(); onDelete(); }} title="Delete connection" aria-label={`Delete ${s.name}`}><SFSymbol name="xmark" size={12} fallback={<X size={12} />} /></button>
     </div>
   );
 }
@@ -87,9 +77,14 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const [quick, setQuick] = useState("");
+  const [search, setSearch] = useState("");
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
   const [dragKey, setDragKey] = useState<string | null>(null);
   const prevShowRef = useRef(show);
+  const keyOf = (s: SavedConnection) => {
+    const index = history.indexOf(s);
+    return `${index}:${s.username}@${s.host}:${s.port}`;
+  };
 
   useEffect(() => {
     if (show && !prevShowRef.current) {
@@ -97,28 +92,24 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
       setEditingConn(null);
       setErr("");
       setBusy(false);
-      setQuick("");
+      setQuick(""); setSearch("");
       setDragKey(null);
     }
     prevShowRef.current = show;
   }, [show]);
 
-  // Close on Escape
-  useEffect(() => {
-    if (!show) return;
-    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [show, onClose]);
-
-  const favorites = useMemo(() => history.filter(s => s.favorite), [history]);
+  const filteredHistory = useMemo(() => {
+    const query = search.trim().toLocaleLowerCase();
+    return history.filter(s => [s.name, s.host, s.username, groupOf(s)].some(value => value.toLocaleLowerCase().includes(query)));
+  }, [history, search]);
+  const favorites = useMemo(() => filteredHistory.filter(s => s.favorite), [filteredHistory]);
   const recent = useMemo(() =>
-    [...history].sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0)).slice(0, 5),
-  [history]);
+    [...filteredHistory].sort((a, b) => (b.lastUsed ?? 0) - (a.lastUsed ?? 0)).slice(0, 5),
+  [filteredHistory]);
 
   const groups = useMemo(() => {
     const map = new Map<string, SavedConnection[]>();
-    for (const s of history) {
+    for (const s of filteredHistory) {
       const g = groupOf(s);
       if (!map.has(g)) map.set(g, []);
       map.get(g)!.push(s);
@@ -127,7 +118,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
       arr.sort((a, b) => (a.order ?? 999) - (b.order ?? 999) || a.name.localeCompare(b.name));
     }
     return [...map.entries()].sort((a, b) => a[0].localeCompare(b[0]));
-  }, [history]);
+  }, [filteredHistory]);
 
   const startEdit = (s: SavedConnection) => {
     setEditingConn(s);
@@ -145,39 +136,50 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
   };
 
   const resetForm = () => {
+    setAuth("password");
     setEditingConn(null);
     setNickname(""); setHost(""); setPort(22); setUser("");
     setPass(""); setKey(""); setGroup(""); setFavorite(false); setErr("");
   };
 
-  const saveEdit = () => {
-    if (!editingConn) return;
-    if (!nickname.trim() || !host || !user) { setErr("Nickname, host and username required"); return; }
+  const saveEdit = async () => {
+    if (!editingConn || busy) return;
+    const problem = validateConnection(host, user, port, auth, key);
+    if (problem || !nickname.trim()) { setErr(problem || "Nickname is required"); return; }
+    setBusy(true); setErr("");
+    const authChanged = auth !== editingConn.authType;
     const updated: SavedConnection = {
       ...editingConn,
       name: nickname.trim(),
-      host,
+      host: normalizeHost(host),
       port,
-      username: user,
+      username: user.trim(),
       authType: auth,
       keyPath: auth === "key" ? key.trim() : undefined,
-      hasKeychainSecret: auth === "password" || !!editingConn.hasKeychainSecret,
+      hasKeychainSecret: auth === "agent" ? false : (!!pass || (!authChanged && !!editingConn.hasKeychainSecret)),
       group: group.trim() || undefined,
       favorite,
     };
-    onUpdateConnection?.(editingConn, updated, auth === "password" && pass ? pass : undefined);
-    resetForm();
+    try {
+      await onUpdateConnection?.(editingConn, updated, auth !== "agent" && pass ? pass : undefined);
+      resetForm();
+    } catch (e) { setErr(String(e)); }
+    finally { setBusy(false); }
   };
 
   const doConnect = async () => {
-    if (!host || !user) { setErr("Host and username required"); return; }
+    if (busy) return;
+    const problem = validateConnection(host, user, port, auth, key);
+    if (problem) { setErr(problem); return; }
     setBusy(true); setErr("");
     const id = crypto.randomUUID();
+    const normalizedHost = normalizeHost(host);
+    const normalizedUser = user.trim();
     const cfg: SessionConfig = {
-      id, name: nickname.trim() || `${user}@${host}:${port}`, host, port, username: user,
+      id, name: nickname.trim() || `${normalizedUser}@${normalizedHost}:${port}`, host: normalizedHost, port, username: normalizedUser,
       authType: auth,
-      password: auth === "password" ? pass : undefined,
-      keyPath: auth === "key" ? key : undefined,
+      password: auth !== "agent" ? pass : undefined,
+      keyPath: auth === "key" ? key.trim() : undefined,
       group: group.trim() || undefined,
     };
     try {
@@ -188,19 +190,16 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
   };
 
   const useQuickConnect = () => {
-    const parsed = parseQuick(quick);
-    if (!parsed.host || !parsed.user) { setErr("Use user@host:port, e.g. root@example.com:22"); return; }
-    setUser(parsed.user);
-    setHost(parsed.host);
-    setPort(parsed.port);
-    setNickname(`${parsed.user}@${parsed.host}`);
-    setErr("");
-    setQuick("");
-    setShowForm(true);
+    try {
+      const parsed = parseQuickConnection(quick);
+      setUser(parsed.user); setHost(parsed.host); setPort(parsed.port);
+      setNickname(`${parsed.user}@${parsed.host}`); setErr(""); setQuick("");
+      setShowForm(true);
+    } catch (e) { setErr(String(e)); }
   };
 
   const toggleFav = (s: SavedConnection) => {
-    onUpdateConnection?.(s, { ...s, favorite: !s.favorite });
+    onUpdateConnection?.(s, { ...s, favorite: !s.favorite }).catch(e => setErr(String(e)));
   };
 
   const toggleGroup = (g: string) => {
@@ -212,19 +211,18 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
     });
   };
 
-  const handleDrop = (groupName: string, targetKey: string) => {
+  const handleDrop = (groupName: string, target: SavedConnection) => {
     if (!dragKey) return;
-    const itemMap = new Map(history.map(s => [keyOf(s), s]));
-    const src = itemMap.get(dragKey);
-    if (!src) return;
+    const src = history.find(s => keyOf(s) === dragKey);
+    if (!src) { setDragKey(null); return; }
     const list = [...(groups.find(([g]) => g === groupName)?.[1] ?? [])];
-    const srcIdx = list.findIndex(s => keyOf(s) === dragKey);
-    const tgtIdx = list.findIndex(s => keyOf(s) === targetKey);
-    if (srcIdx < 0 || tgtIdx < 0 || srcIdx === tgtIdx) return;
+    const srcIdx = list.findIndex(s => s === src);
+    const tgtIdx = list.findIndex(s => s === target);
+    if (srcIdx < 0 || tgtIdx < 0 || srcIdx === tgtIdx) { setDragKey(null); return; }
     const [moved] = list.splice(srcIdx, 1);
     list.splice(tgtIdx, 0, moved);
-    const orderMap = new Map(list.map((s, i) => [keyOf(s), i]));
-    const next = history.map(s => orderMap.has(keyOf(s)) ? { ...s, order: orderMap.get(keyOf(s)) } : s);
+    const orderMap = new Map(list.map((s, i) => [s, i]));
+    const next = history.map(s => orderMap.has(s) ? { ...s, order: orderMap.get(s) } : s);
     onReorder?.(next);
     setDragKey(null);
   };
@@ -235,13 +233,14 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
   };
 
   return (
-    <Modal show={show} onClose={onClose} className="conn-picker-modal">
+    <Modal show={show} onClose={busy ? undefined : onClose} className="conn-picker-modal">
       <div className="settings-header">
         <h3>{title}</h3>
-        <button className="settings-close" onClick={onClose} aria-label="Close"><X size={15} /></button>
+        <button className="settings-close" disabled={busy} onClick={onClose} aria-label="Close"><X size={15} /></button>
       </div>
 
       <div className="cp-body">
+        {err && !showForm && !editingConn && <div role="alert" className="error">{err}</div>}
           {/* Editing form — shown instead of everything else when editing */}
           {editingConn ? (
             <div className="cp-section">
@@ -249,7 +248,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
               <div className="fg"><label>Nickname</label><input value={nickname} onChange={e => setNickname(e.target.value)} placeholder="My Server" /></div>
               <div className="fg"><label>Host</label><input value={host} onChange={e => setHost(e.target.value)} placeholder="example.com" /></div>
               <div className="fr">
-                <div className="fg"><label>Port</label><input type="number" value={port} onChange={e => setPort(Number(e.target.value))} /></div>
+                <div className="fg"><label>Port</label><input type="number" min={1} max={65535} value={port} onChange={e => setPort(Number(e.target.value))} /></div>
                 <div className="fg"><label>Username</label><input value={user} onChange={e => setUser(e.target.value)} placeholder="root" /></div>
               </div>
               <div className="fr">
@@ -268,12 +267,12 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
                   <option value="agent">Agent</option>
                 </select>
               </div>
-              {auth === "password" && <div className="fg"><label>Password (leave blank to keep existing)</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} placeholder="New password" /></div>}
+              {auth !== "agent" && <div className="fg"><label>{auth === "key" ? "Key passphrase (blank keeps existing)" : "Password (blank keeps existing)"}</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} placeholder="New password" /></div>}
               {auth === "key" && <div className="fg"><label>Key Path</label><input value={key} onChange={e => setKey(e.target.value)} placeholder="/path/to/id_rsa" /></div>}
               {err && <div className="error">{err}</div>}
               <div className="cp-form-actions">
                 <button className="btn btn-sm btn-ghost" onClick={() => { resetForm(); setEditingConn(null); }}>Cancel</button>
-                <button className="btn" onClick={saveEdit}>Save</button>
+                <button className="btn" onClick={saveEdit} disabled={busy}>{busy ? "Saving…" : "Save"}</button>
               </div>
             </div>
           ) : (
@@ -286,6 +285,10 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
                     onKeyDown={e => { if (e.key === "Enter") useQuickConnect(); }} />
                   <button className="btn btn-sm" onClick={useQuickConnect} disabled={!quick.trim()}>Use</button>
                 </div>
+              </div>
+
+              <div className="cp-section">
+                <input type="search" aria-label="Search saved connections" placeholder="Search name, host, user or group…" value={search} onChange={e => setSearch(e.target.value)} />
               </div>
 
               {/* Favorites */}
@@ -312,7 +315,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
               <div className="cp-section">
                 <div className="cp-section-title">Sessions</div>
                 {groups.length === 0 ? (
-                  <div className="cp-empty">No saved connections</div>
+                  <div className="cp-empty">{search.trim() ? "No matching connections" : "No saved connections"}</div>
                 ) : (
                   <div className="cp-tree">
                     {groups.map(([g, items]) => (
@@ -323,7 +326,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
                           <span className="cp-group-name">{g}</span>
                           <span className="cp-group-count">{items.length}</span>
                         </div>
-                        {!collapsed.has(g) && (
+                        {(search.trim() || !collapsed.has(g)) && (
                           <div className="cp-group-list">
                             {items.map(s => (
                               <SessionRow key={keyOf(s)} s={s}
@@ -331,9 +334,9 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
                                 onEdit={() => startEdit(s)}
                                 onDelete={() => { ask(`Delete "${s.name}"?`, { title: "Weterm", kind: "warning" }).then(ok => { if (ok) onDeleteConnection?.(s); }); }}
                                 onToggleFav={() => toggleFav(s)}
-                                draggable
+                                draggable={!search.trim()}
                                 onDragStart={() => setDragKey(keyOf(s))}
-                                onDrop={() => handleDrop(g, keyOf(s))}
+                                onDrop={() => handleDrop(g, s)}
                               />
                             ))}
                           </div>
@@ -376,7 +379,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
                     <div className="fg"><label>Nickname (optional)</label><input value={nickname} onChange={e => setNickname(e.target.value)} placeholder="e.g. My Server" /></div>
                     <div className="fg"><label>Host</label><input value={host} onChange={e => setHost(e.target.value)} placeholder="example.com" /></div>
                     <div className="fr">
-                      <div className="fg"><label>Port</label><input type="number" value={port} onChange={e => setPort(Number(e.target.value))} /></div>
+                      <div className="fg"><label>Port</label><input type="number" min={1} max={65535} value={port} onChange={e => setPort(Number(e.target.value))} /></div>
                       <div className="fg"><label>Username</label><input value={user} onChange={e => setUser(e.target.value)} placeholder="root" /></div>
                     </div>
                     <div className="fg"><label>Group (optional)</label><input value={group} onChange={e => setGroup(e.target.value)} placeholder="Production / Staging / Project" /></div>
@@ -387,7 +390,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
                         <option value="agent">Agent</option>
                       </select>
                     </div>
-                    {auth === "password" && <div className="fg"><label>Password</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} /></div>}
+                    {auth !== "agent" && <div className="fg"><label>{auth === "key" ? "Key passphrase (optional)" : "Password"}</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} /></div>}
                     {auth === "key" && <div className="fg"><label>Key Path</label><input value={key} onChange={e => setKey(e.target.value)} placeholder="/path/to/id_rsa" /></div>}
                     {err && <div className="error">{err}</div>}
                     <div className="cp-form-actions">

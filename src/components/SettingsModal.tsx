@@ -1,4 +1,5 @@
-import { useState, useRef, useCallback } from "react";
+import { parseTheme } from "../logic";
+import { useState, useRef, useCallback, useEffect } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Check, ChevronDown, RotateCcw, X } from "lucide-react";
@@ -16,7 +17,7 @@ interface Props {
 
 // All available fonts (sans-serif + monospace, free for commercial use)
 const SANS_FONTS = [
-  "Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "Roboto",
+  "system-ui", "MiSans", "Inter", "-apple-system", "BlinkMacSystemFont", "Segoe UI", "Roboto",
   "Helvetica Neue", "Arial", "Noto Sans", "Open Sans", "Lato",
   "Source Sans Pro", "PT Sans", "IBM Plex Sans", "Fira Sans",
   "Ubuntu", "Oxygen", "Droid Sans", "Work Sans", "Nunito",
@@ -71,6 +72,34 @@ const PRESET_THEMES: { name: string; colors: Record<string, string> }[] = [
   { name: "Tokyo Night", colors: { "--bg":"#1a1b26","--bg2":"#24283b","--bg3":"#414868","--hover":"#565f89","--fg":"#c0caf5","--fg2":"#a9b1d6","--fg3":"#565f89","--bd":"#414868","--ac":"#7aa2f7","--ac2":"#bb9af7","--red":"#f7768e","--grn":"#9ece6a","--ylw":"#e0af68" }},
 ];
 
+function NumberSetting({ value, min, max, step, onCommit }: {
+  value: number; min: number; max: number; step: number; onCommit: (n: number) => void;
+}) {
+  const [draft, setDraft] = useState(String(value));
+  useEffect(() => { setDraft(String(value)); }, [value]);
+  const commit = (raw: string) => {
+    if (raw.trim() === "") { setDraft(String(value)); return; }
+    const n = Number(raw);
+    if (!Number.isFinite(n)) { setDraft(String(value)); return; }
+    const clamped = Math.min(max, Math.max(min, Math.round(n)));
+    setDraft(String(clamped));
+    if (clamped !== value) onCommit(clamped);
+  };
+  return (
+    <input
+      type="number" className="settings-num" min={min} max={max} step={step} value={draft}
+      onChange={e => {
+        const raw = e.target.value;
+        setDraft(raw);
+        const n = Number(raw);
+        if (raw.trim() !== "" && Number.isInteger(n) && n >= min && n <= max) onCommit(n);
+      }}
+      onBlur={e => commit(e.target.value)}
+      onKeyDown={e => { if (e.key === "Enter") commit((e.target as HTMLInputElement).value); }}
+    />
+  );
+}
+
 function FontSelector({ label, value, fonts, onChange }: {
   label: string; value: string; fonts: string[]; onChange: (font: string) => void;
 }) {
@@ -80,16 +109,16 @@ function FontSelector({ label, value, fonts, onChange }: {
     <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 4, cursor: "default" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span>{label}</span>
-        <span className="font-selector-trigger" onClick={() => setOpen(!open)} title="Click to choose font">
+        <button type="button" className="font-selector-trigger" onClick={() => setOpen(!open)} title="Choose font" aria-haspopup="listbox" aria-expanded={open} aria-label={`${label}: ${current === "system-ui" ? "System (macOS)" : current}`}>
           {current} <ChevronDown size={12} style={{ color: "var(--fg3)" }} />
-        </span>
+        </button>
       </div>
       {open && (
         <div className="font-selector-dropdown">
           {fonts.map(f => (
             <div key={f} className={`font-selector-item${f === current ? " selected" : ""}`}
               onClick={() => { onChange(f); setOpen(false); }}>
-              <span style={{ fontFamily: f, fontSize: 13 }}>{f}</span>
+              <span style={{ fontFamily: f, fontSize: 13 }}>{f === "system-ui" ? "System (macOS)" : f}</span>
               {f === current && <Check size={11} style={{ color: "var(--ac)" }} />}
             </div>
           ))}
@@ -104,7 +133,7 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
 
   const handleClearKnownHosts = async () => {
     const ok = await ask(
-      "Clear all saved host keys? You will be asked to trust servers again on next connect.",
+      "Clear all saved host keys? New keys will be trusted on the next connection. Only do this after verifying the server keys separately.",
       { title: "Weterm", kind: "warning" },
     );
     if (!ok) return;
@@ -145,6 +174,16 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
     }
     return init;
   });
+  useEffect(() => {
+    if (!show) return;
+    if (settings.customColors) { try { setCustomColors(parseTheme(settings.customColors)); } catch {} }
+    else {
+      const palette: Record<string, string> = {};
+      for (const v of COLOR_VARS) palette[v.key] = getComputedStyle(document.documentElement).getPropertyValue(v.key).trim();
+      setCustomColors(palette);
+    }
+  }, [show, settings.customColors]);
+  useEffect(() => () => { if (resetTimerRef.current) clearTimeout(resetTimerRef.current); }, []);
   const [themeJson, setThemeJson] = useState("");
 
   const updateCustomColor = (key: string, color: string) => {
@@ -164,20 +203,9 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
 
   const applyThemeJson = () => {
     try {
-      const obj = JSON.parse(themeJson) as unknown;
-      if (typeof obj !== "object" || obj === null || Array.isArray(obj)) throw new Error("invalid");
-      const clean: Record<string, string> = {};
-      for (const [k, v] of Object.entries(obj)) {
-        if (k.startsWith("--") && typeof v === "string" && v.trim()) clean[k] = v.trim();
-      }
-      if (Object.keys(clean).length === 0) throw new Error("no css vars");
+      const clean = parseTheme(themeJson);
       setCustomColors(clean);
-      set("customColors", JSON.stringify(clean));
-      set("theme", "custom");
-      for (const [k, v] of Object.entries(clean)) {
-        document.documentElement.style.setProperty(k, v);
-      }
-      document.documentElement.setAttribute("data-theme", "custom");
+      onUpdate({ ...settings, customColors: JSON.stringify(clean), theme: "custom" });
       setThemeJson("");
       showToast("Theme imported and applied", "info");
     } catch {
@@ -220,13 +248,13 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
               <span>Show Notepad panel</span>
             </label>
             <div className="settings-row"><span>Notepad save path</span>
-              <input type="text" className="settings-num" style={{width:200}} value={settings.notepadSavePath} onChange={e => set("notepadSavePath", e.target.value)} /></div>
+              <input type="text" className="settings-num" style={{width:200}} key={settings.notepadSavePath} defaultValue={settings.notepadSavePath} onBlur={e => { if (e.target.value.trim()) set("notepadSavePath", e.target.value.trim()); else e.target.value = settings.notepadSavePath; } } /></div>
             <div className="settings-row"><span>Record save path</span>
-              <input type="text" className="settings-num" style={{width:200}} value={settings.activitySavePath} onChange={e => set("activitySavePath", e.target.value)} /></div>
+              <input type="text" className="settings-num" style={{width:200}} key={settings.activitySavePath} defaultValue={settings.activitySavePath} onBlur={e => { if (e.target.value.trim()) set("activitySavePath", e.target.value.trim()); else e.target.value = settings.activitySavePath; } } /></div>
             <div className="settings-row"><span>Max saved entries</span>
-              <input type="number" className="settings-num" min={100} max={100000} step={100} value={settings.maxSavedEntries} onChange={e => set("maxSavedEntries", Math.max(100, Number(e.target.value)))} /></div>
+              <NumberSetting value={settings.maxSavedEntries} min={100} max={100000} step={100} onCommit={n => set("maxSavedEntries", n)} /></div>
             <div className="settings-row"><span>Display in window</span>
-              <input type="number" className="settings-num" min={5} max={500} step={5} value={settings.maxDisplayEntries} onChange={e => set("maxDisplayEntries", Math.max(5, Number(e.target.value)))} /></div>
+              <NumberSetting value={settings.maxDisplayEntries} min={5} max={500} step={5} onCommit={n => set("maxDisplayEntries", n)} /></div>
           </fieldset>
 
           {/* Theme */}
@@ -266,7 +294,7 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
 
             {settings.theme === "custom" && (
               <div style={{ marginTop: 8 }}>
-                <div style={{ fontSize: 10, fontWeight: 600, color: "var(--fg2)", marginBottom: 6 }}>Preset Palettes</div>
+                <div style={{ fontSize: 10, fontWeight: "var(--fw-title)", color: "var(--fg2)", marginBottom: 6 }}>Preset Palettes</div>
                 <div style={{ display: "flex", flexWrap: "wrap", gap: 4, marginBottom: 10 }}>
                   {PRESET_THEMES.map(p => (
                     <button key={p.name} className="btn btn-sm"
@@ -277,7 +305,7 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
                   ))}
                 </div>
 
-                <div style={{ fontSize: 10, fontWeight: 600, color: "var(--fg2)", marginBottom: 6 }}>Custom Colors</div>
+                <div style={{ fontSize: 10, fontWeight: "var(--fw-title)", color: "var(--fg2)", marginBottom: 6 }}>Custom Colors</div>
                 {["Base", "Text", "Accent", "Status"].map(group => (
                   <div key={group} style={{ marginBottom: 6 }}>
                     <div style={{ fontSize: 9, color: "var(--fg3)", textTransform: "uppercase", marginBottom: 3 }}>{group}</div>
@@ -298,7 +326,7 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
             )}
 
             <div style={{ marginTop: 10, borderTop: "1px solid var(--glass-hairline)", paddingTop: 10 }}>
-              <div style={{ fontSize: 10, fontWeight: 600, color: "var(--fg2)", marginBottom: 6 }}>Import / Export Theme JSON</div>
+              <div style={{ fontSize: 10, fontWeight: "var(--fw-title)", color: "var(--fg2)", marginBottom: 6 }}>Import / Export Theme JSON</div>
               <textarea className="theme-import-input" rows={3} value={themeJson}
                 onChange={e => setThemeJson(e.target.value)}
                 placeholder='{"--bg":"#1c1c1e","--ac":"#0a84ff", ...}' />
@@ -314,20 +342,21 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
             <legend>Fonts</legend>
             <FontSelector label="UI Font" value={settings.uiFontFamily || settings.fontFamily || ALL_FONTS[0]} fonts={ALL_FONTS} onChange={f => set("uiFontFamily", f)} />
             <div className="settings-row"><span>UI font size</span>
-              <input type="number" className="settings-num" min={10} max={24} step={1} value={settings.uiFontSize} onChange={e => set("uiFontSize", Number(e.target.value))} /></div>
+              <NumberSetting value={settings.uiFontSize} min={10} max={24} step={1} onCommit={n => set("uiFontSize", n)} /></div>
             <div style={{ height: 8, borderBottom: "1px solid var(--bd)", margin: "4px 0" }} />
             <FontSelector label="Terminal Font" value={settings.terminalFontFamily || ALL_FONTS[0]} fonts={ALL_FONTS} onChange={f => set("terminalFontFamily", f)} />
             <div className="settings-row"><span>Terminal font size</span>
-              <input type="number" className="settings-num" min={8} max={32} step={1} value={settings.terminalFontSize} onChange={e => set("terminalFontSize", Number(e.target.value))} /></div>
+              <NumberSetting value={settings.terminalFontSize} min={8} max={32} step={1} onCommit={n => set("terminalFontSize", n)} /></div>
             <div style={{ height: 8, borderBottom: "1px solid var(--bd)", margin: "4px 0" }} />
             <FontSelector label="Notepad Font" value={settings.notepadFontFamily || ALL_FONTS[0]} fonts={ALL_FONTS} onChange={f => set("notepadFontFamily", f)} />
             <div className="settings-row"><span>Notepad font size</span>
-              <input type="number" className="settings-num" min={8} max={24} step={1} value={settings.notepadFontSize} onChange={e => set("notepadFontSize", Number(e.target.value))} /></div>
-            <button className="btn btn-sm" style={{ marginTop: 8 }} title="Restore Apple system default fonts and sizes"
+              <NumberSetting value={settings.notepadFontSize} min={8} max={24} step={1} onCommit={n => set("notepadFontSize", n)} /></div>
+            <button className="btn btn-sm" style={{ marginTop: 8 }} title="Restore the macOS system UI font and system monospaced fonts"
               onClick={() => {
                 onUpdate({
                   ...settings,
-                  uiFontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
+                  fontFamily: "system-ui",
+                  uiFontFamily: "system-ui",
                   terminalFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
                   notepadFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
                   uiFontSize: 13,
@@ -385,7 +414,7 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
             <button className={`btn btn-sm ${resetConfirming ? "btn-danger" : ""}`}
               onClick={handleResetClick}
               title={resetConfirming ? "Click again to confirm reset" : "Restore all settings to their original default values"}
-              style={resetConfirming ? { fontWeight: 700, animation: "pulse 0.8s ease-in-out infinite" } : undefined}
+              style={resetConfirming ? { fontWeight: "var(--fw-title)", animation: "pulse 0.8s ease-in-out infinite" } : undefined}
             >{resetConfirming ? <><AlertTriangle size={12} /> Click again to confirm reset</> : <><RotateCcw size={12} /> Reset All Settings to Defaults</>}</button>
           </div>
       </div>

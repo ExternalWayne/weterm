@@ -1,9 +1,11 @@
+import { normalizeHost, parseQuickConnection, validateConnection } from "../logic";
 import { useState, useEffect } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { Copy, Folder, Info, Mail, Plus, Radio, RotateCw, Settings, X } from "lucide-react";
 import type { SessionConfig, SavedConnection } from "../types";
 import MultiExecPanel from "./MultiExecPanel";
 import { clampMenuPoint, Modal, SpringSurface, useLast } from "../ui/spring";
+import SFSymbol from "./SFSymbol";
 
 interface Props {
   sessions: SessionConfig[];
@@ -11,10 +13,11 @@ interface Props {
   activeId: string | null;
   prefillConn: SavedConnection | null;
   history: SavedConnection[];
-  onConnect: (c: SessionConfig) => void;
+  onConnect: (c: SessionConfig) => Promise<unknown>;
   onSelect: (id: string) => void;
   onClose: (id: string) => void;
   onOpenSettings: () => void;
+  onDismissPrefill: () => void;
   onReconnect?: (id: string) => void;
   onReconnectSaved?: (s: SavedConnection) => void;
   onCloneTab?: (id: string) => void;
@@ -22,7 +25,7 @@ interface Props {
   onMultiExec?: (targets: SessionConfig[], command: string) => Promise<void>;
 }
 
-export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, history, onConnect, onSelect, onClose, onOpenSettings, onReconnect, onReconnectSaved, onCloneTab, onDeleteConnection, onMultiExec }: Props) {
+export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, history, onConnect, onSelect, onClose, onOpenSettings, onDismissPrefill, onReconnect, onReconnectSaved, onCloneTab, onDeleteConnection, onMultiExec }: Props) {
   const [show, setShow] = useState(false);
   const [showMultiExec, setShowMultiExec] = useState(false);
   const [brandMenu, setBrandMenu] = useState(false);
@@ -36,9 +39,16 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
   const [pass, setPass] = useState("");
   const [auth, setAuth] = useState<"password"|"key"|"agent">("password");
   const [key, setKey] = useState("");
+  const [group, setGroup] = useState("");
+  const [favorite, setFavorite] = useState(false);
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState("");
   const lastTabMenu = useLast(tabMenu);
+
+  const resetForm = () => {
+    setQuick(""); setHost(""); setPort(22); setUser(""); setNickname("");
+    setPass(""); setAuth("password"); setKey(""); setGroup(""); setFavorite(false); setErr("");
+  };
 
   // Close brand menu on outside click
   useEffect(() => {
@@ -63,6 +73,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
   // When prefillConn is set (from history click), populate form and show modal
   useEffect(() => {
     if (prefillConn) {
+      setQuick("");
       setHost(prefillConn.host);
       setPort(prefillConn.port);
       setUser(prefillConn.username);
@@ -70,55 +81,55 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
       setAuth((prefillConn.authType as any) || "password");
       setPass("");
       setKey(prefillConn.keyPath || "");
+      setGroup(prefillConn.group || "");
+      setFavorite(!!prefillConn.favorite);
       setErr("");
       setShow(true);
     }
   }, [prefillConn]);
 
   const connect = async () => {
-    if (!host || !user) { setErr("Host and username required"); return; }
+    if (busy) return;
+    const problem = validateConnection(host, user, port, auth, key);
+    if (problem) { setErr(problem); return; }
     setBusy(true); setErr("");
     const id = crypto.randomUUID();
+    const normalizedHost = normalizeHost(host);
+    const normalizedUser = user.trim();
     const cfg: SessionConfig = {
-      id, name: nickname.trim() || `${user}@${host}:${port}`, host, port, username: user,
+      id, name: nickname.trim() || `${normalizedUser}@${normalizedHost}:${port}`, host: normalizedHost, port, username: normalizedUser,
       authType: auth,
-      password: auth === "password" ? pass : undefined,
-      keyPath: auth === "key" ? key : undefined,
+      password: auth !== "agent" ? pass : undefined,
+      keyPath: auth === "key" ? key.trim() : undefined,
+      group: group.trim() || undefined,
+      favorite,
     };
     try {
       await onConnect(cfg);
       setShow(false);
-      setHost(""); setPort(22); setUser(""); setNickname(""); setPass(""); setKey("");
+      resetForm();
     } catch (e) { setErr(String(e)); }
     setBusy(false);
   };
 
   const close = () => {
+    if (busy) return;
     setShow(false);
-    setErr("");
-    setNickname("");
+    resetForm();
+    onDismissPrefill();
   };
 
   const useQuickConnect = () => {
-    const raw = quick.trim().replace(/^ssh:\/\//, "");
-    const at = raw.lastIndexOf("@");
-    const userPart = at >= 0 ? raw.slice(0, at) : "";
-    const hostPort = at >= 0 ? raw.slice(at + 1) : raw;
-    const colon = hostPort.lastIndexOf(":");
-    const hasPort = colon >= 0 && /^\d+$/.test(hostPort.slice(colon + 1));
-    const hostName = hasPort ? hostPort.slice(0, colon) : hostPort;
-    const portNum = hasPort ? parseInt(hostPort.slice(colon + 1), 10) : 22;
-    if (userPart) setUser(userPart);
-    if (hostName) setHost(hostName);
-    if (portNum > 0) setPort(portNum);
-    if (userPart && hostName) setNickname(`${userPart}@${hostName}`);
-    setErr("");
-    setQuick("");
+    try {
+      const parsed = parseQuickConnection(quick);
+      setUser(parsed.user); setHost(parsed.host); setPort(parsed.port);
+      setNickname(`${parsed.user}@${parsed.host}`); setErr(""); setQuick("");
+    } catch (e) { setErr(String(e)); }
   };
 
   return (
     <div className="topbar">
-      <div className="topbar-brand" onClick={e => { e.stopPropagation(); setBrandMenu(!brandMenu); }}>
+      <div className="topbar-brand" role="button" tabIndex={0} aria-label="Weterm menu" onKeyDown={e => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setBrandMenu(v => !v); } }} onClick={e => { e.stopPropagation(); setBrandMenu(!brandMenu); }}>
         <img src="/weterm-blink.gif" alt="" style={{width:18,height:18,flexShrink:0}} />
         <span className="topbar-brand-text">Weterm</span>
         <SpringSurface show={brandMenu} className="brand-menu">
@@ -132,33 +143,35 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <Info size={14} /> About Weterm
           </div>
           <div className="brand-menu-sep" />
-          <div className="brand-menu-item muted">Weterm v1.0.0 - Neilos</div>
+          <div className="brand-menu-item muted">Weterm v1.1.0 - Neilos</div>
         </SpringSurface>
       </div>
-      <div className="topbar-tabs">
+      <div className="topbar-tabs" role="tablist" aria-label="SSH sessions">
         {sessions.map(s => (
-          <div key={s.id} className={`topbar-tab ${activeId === s.id ? "active" : ""}`}
+          <div key={s.id} className={`topbar-tab ${activeId === s.id ? "active" : ""}`} role="tab" aria-selected={activeId === s.id} tabIndex={0} onKeyDown={e => { if (e.key === "Enter") onSelect(s.id); }}
             onClick={() => onSelect(s.id)}
             onContextMenu={e => { e.preventDefault(); const p = clampMenuPoint(e.clientX, e.clientY); setTabMenu({ x: p.x, y: p.y, sessionId: s.id }); }}>
             <span className="dot" /><span>#{tabNumbers[s.id] ?? "?"} {s.name}</span>
-            <button className="tab-close" onClick={e => { e.stopPropagation(); onClose(s.id); }}><X size={10} /></button>
+            <button aria-label={`Close ${s.name}`} title={`Close ${s.name}`} className="tab-close" onClick={e => { e.stopPropagation(); onClose(s.id); }}><SFSymbol name="xmark" size={10} fallback={<X size={10} />} /></button>
           </div>
         ))}
       </div>
-      <button className="topbar-add" onClick={() => setShow(!show)} aria-label={show ? "Close connection form" : "New connection"}>
-        {show ? <X size={15} /> : <Plus size={15} />}
+      <button className="topbar-add" onClick={() => { if (show) close(); else { resetForm(); setShow(true); } }} aria-label={show ? "Close connection form" : "New connection"} title={show ? "Close connection form" : "New connection"}>
+        {show
+          ? <SFSymbol name="xmark" size={15} fallback={<X size={15} />} />
+          : <SFSymbol name="plus" size={15} fallback={<Plus size={15} />} />}
       </button>
       {onMultiExec && sessions.length > 0 && (
-        <button className="topbar-multiexec" onClick={() => setShowMultiExec(true)} title="MultiExec - send one command to many sessions">
+        <button className="topbar-multiexec" onClick={() => setShowMultiExec(true)} title="MultiExec — send one command to many sessions" aria-label="Open MultiExec">
           <Radio size={15} />
         </button>
       )}
-      <Modal show={show} onClose={close} maxWidth={420}>
+      <Modal show={show} onClose={busy ? undefined : close} maxWidth={420}>
         <h3>New Connection</h3>
 
         {/* ── Quick connect: user@host:port ── */}
         <div className="fg">
-          <label>Quick connect <span style={{ color: "var(--fg3)", fontWeight: 400 }}>user@host:port</span></label>
+          <label>Quick connect <span style={{ color: "var(--fg3)", fontWeight: "var(--fw-body)" }}>user@host:port</span></label>
           <div style={{ display: "flex", gap: 6 }}>
             <input value={quick} onChange={e => setQuick(e.target.value)} placeholder="root@example.com:22"
               onKeyDown={e => { if (e.key === "Enter") useQuickConnect(); }} />
@@ -178,7 +191,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
                   <Folder className="ico ico-d" size={15} />
                   <span className="cp-h-name">{s.name}</span>
                   <span className="cp-h-detail">{s.username}@{s.host}:{s.port}</span>
-                  <button className="cp-history-del" onClick={e => { e.stopPropagation(); ask(`Delete "${s.name}"?`, { title: "Weterm", kind: "warning" }).then(ok => { if (ok) onDeleteConnection?.(s); }); }} title="Delete connection"><X size={12} /></button>
+                  <button className="cp-history-del" onClick={e => { e.stopPropagation(); ask(`Delete "${s.name}"?`, { title: "Weterm", kind: "warning" }).then(ok => { if (ok) onDeleteConnection?.(s); }); }} title="Delete connection" aria-label={`Delete ${s.name}`}><X size={12} /></button>
                 </div>
               ))}
             </div>
@@ -186,11 +199,20 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
         )}
 
         {/* ── New connection form ── */}
-        <div className="fg"><label>Nickname <span style={{color: "var(--fg3)", fontWeight: 400}}>(optional)</span></label><input value={nickname} onChange={e => setNickname(e.target.value)} placeholder="My Server" /></div>
+        <div className="fg"><label>Nickname <span style={{color: "var(--fg3)", fontWeight: "var(--fw-body)"}}>(optional)</span></label><input value={nickname} onChange={e => setNickname(e.target.value)} placeholder="My Server" /></div>
         <div className="fg"><label>Host</label><input value={host} onChange={e => setHost(e.target.value)} placeholder="example.com" /></div>
         <div className="fr">
-          <div className="fg"><label>Port</label><input type="number" value={port} onChange={e => setPort(Number(e.target.value))} /></div>
+          <div className="fg"><label>Port</label><input type="number" min={1} max={65535} value={port} onChange={e => setPort(Number(e.target.value))} /></div>
           <div className="fg"><label>Username</label><input value={user} onChange={e => setUser(e.target.value)} placeholder="root" /></div>
+        </div>
+        <div className="fr">
+          <div className="fg"><label>Group <span style={{color: "var(--fg3)", fontWeight: "var(--fw-body)"}}>(optional)</span></label><input value={group} onChange={e => setGroup(e.target.value)} placeholder="Production / Staging / Project" /></div>
+          <div className="fg"><label>Favorite</label>
+            <select value={favorite ? "1" : "0"} onChange={e => setFavorite(e.target.value === "1")}>
+              <option value="0">No</option>
+              <option value="1">Yes</option>
+            </select>
+          </div>
         </div>
         <div className="fg"><label>Auth</label>
           <select value={auth} onChange={e => setAuth(e.target.value as any)}>
@@ -199,7 +221,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <option value="agent">Agent</option>
           </select>
         </div>
-        {auth === "password" && <div className="fg"><label>Password</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} /></div>}
+        {auth !== "agent" && <div className="fg"><label>{auth === "key" ? "Key passphrase (optional)" : "Password"}</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} /></div>}
         {auth === "key" && <div className="fg"><label>Key Path</label><input value={key} onChange={e => setKey(e.target.value)} placeholder="/path/to/id_rsa" /></div>}
         {err && <div className="error">{err}</div>}
         <button className="btn btn-block" onClick={connect} disabled={busy}>{busy ? "Connecting..." : "Connect"}</button>
@@ -231,11 +253,17 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <img src="/weterm-blink.gif" alt="" style={{ width: 36, height: 36, borderRadius: 9 }} />
             <h3 style={{ margin: 0 }}>Weterm</h3>
           </div>
-          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version 1.0.0</p>
-          <p style={{ color: "var(--ac)", fontSize: "var(--fs-md)", margin: "4px 0", fontWeight: 500 }}>Neilos</p>
+          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version 1.1.0</p>
+          <p style={{ color: "var(--ac)", fontSize: "var(--fs-md)", margin: "4px 0", fontWeight: "var(--fw-title)" }}>Neilos</p>
           <div style={{ height: 1, background: "var(--glass-hairline)", margin: "12px 0" }} />
           <p style={{ color: "var(--fg3)", fontSize: "var(--fs-sm)", margin: "4px 0" }}>© 2025 Benz lau</p>
           <p style={{ color: "var(--fg3)", fontSize: "var(--fs-sm)", margin: "4px 0" }}>weterm@foxmail.com</p>
+          <div className="about-font">
+            <div className="about-font-title">Font Attribution</div>
+            <p>Default UI typography uses the macOS system font. MiSans is included as an optional user-selectable font.</p>
+            <p>MiSans is designed and developed by Xiaomi; copyright © Xiaomi. It is used under the MiSans Font Intellectual Property License and is free for global commercial use.</p>
+            <p className="about-font-link">https://hyperos.mi.com/font/zh/</p>
+          </div>
           <button className="btn btn-sm" style={{ marginTop: 12 }} onClick={() => setShowAbout(false)}>OK</button>
         </div>
       </Modal>

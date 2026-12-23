@@ -1,0 +1,31 @@
+   Compiling weterm v1.0.2 (/Users/binliu/Documents/Newapp/weterm-review/src-tauri)
+    Finished `test` profile [unoptimized + debuginfo] target(s) in 3.02s
+     Running unittests src/lib.rs (src-tauri/target/debug/deps/weterm_lib-87f1d6a7f38e182a)
+
+running 11 tests
+test sftp_manager::tests::formats_permissions ... ok
+test sftp_manager::tests::formats_mtime ... ok
+test file_ops::tests::rejects_path_traversal ... ok
+test ssh_manager::tests::utf8_survives_every_packet_boundary ... ok
+test file_ops::tests::cancels_within_large_file ... ok
+test ssh_manager::tests::recursive_listing_keeps_empty_dirs_and_does_not_follow_symlink_loops ... ok
+test file_ops::tests::text_import_is_bounded_and_rejects_binary ... ok
+test file_ops::tests::failed_replacement_keeps_original ... ok
+test ssh_manager::integration_tests::loopback_ssh_sftp_regression ... ok
+test ssh_manager::integration_tests::directory_transfer_matrix ... ok
+test ssh_manager::integration_tests::concurrent_sftp_browse_and_commands ... ok
+
+test result: ok. 11 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.89s
+
+     Running unittests src/main.rs (src-tauri/target/debug/deps/weterm-1a80d4b43d6ea8ca)
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+
+   Doc-tests weterm_lib
+
+running 0 tests
+
+test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
+

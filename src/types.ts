@@ -3,6 +3,7 @@ export interface SessionConfig {
   username: string; authType: "password" | "key" | "agent";
   password?: string; keyPath?: string;
   group?: string;
+  favorite?: boolean;
 }
 
 export interface SavedConnection {
@@ -31,6 +32,13 @@ export interface ActivityEntry {
   detail: string;
 }
 
+export interface FileColumnWidths {
+  perms: number;
+  owner: number;
+  modified: number;
+  size: number;
+}
+
 export interface AppSettings {
   showCommandsTab: boolean;
   showTasksTab: boolean;
@@ -55,6 +63,7 @@ export interface AppSettings {
   showFileOwner: boolean;
   showFileModified: boolean;
   showFileSize: boolean;
+  fileColumnWidths?: FileColumnWidths;
   showNotepadTab: boolean;
   notepadSavePath: string;
   activitySavePath: string;

@@ -10,6 +10,7 @@ export default function ToastHost() {
   return (
     <SpringSurface
       show={!!toast}
+      role={kind === "error" ? "alert" : "status"}
       className={`toast toast-${kind}`}
       onClick={clearToast}
       title="Click to dismiss"

@@ -3,7 +3,9 @@
    so this module is a no-op there and only makes `vite dev` previewable. */
 const tauri = (window as any).__TAURI_INTERNALS__;
 if (!tauri) {
+  document.title = "Weterm — UI preview (simulated data)";
   const callbacks = new Map<number, (...args: unknown[]) => void>();
+  const listeners = new Map<string, Set<number>>();
   let callbackId = 0;
 
   const sampleFiles = [
@@ -24,9 +26,9 @@ if (!tauri) {
     showLoginTime: true,
     showDuration: true,
     statusStyle: "text",
-    theme: "dark",
-    fontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
-    uiFontFamily: "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif",
+    theme: "light",
+    fontFamily: "system-ui",
+    uiFontFamily: "system-ui",
     terminalFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
     notepadFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
     terminalFontSize: 13,
@@ -57,8 +59,24 @@ if (!tauri) {
     switch (cmd) {
       case "get_home_dir":
         return "/Users/binliu";
+      case "ssh_probe_host_key":
+        return {
+          known: false,
+          challengeId: "preview-host-key",
+          host: String(args?.host ?? "example.com"),
+          port: Number(args?.port ?? 22),
+          keyType: "ssh-ed25519",
+          fingerprint: "SHA256:7fP3vQm2nK8sR1xT4uY6wZ9aB2cD5eF7gH1jK3mN5pQ",
+        };
+      case "ssh_confirm_host_key":
+        return null;
       case "ssh_connect":
         return "/Users/binliu";
+      case "keychain_get":
+        return "preview-password";
+      case "keychain_save":
+      case "keychain_delete":
+        return null;
       case "ssh_disconnect":
         terminalBuffers.delete(String(args?.id ?? ""));
         return null;
@@ -89,8 +107,26 @@ if (!tauri) {
           { id: "cmd-1", name: "Deploy", command: "./deploy.sh" },
           { id: "cmd-2", name: "Disk", command: "df -h" },
         ];
-      case "local_list_files":
-        return sampleFiles;
+      case "sftp_list_files": {
+        const path = String(args?.path ?? "/").replace(/\/+$/, "") || "/";
+        return sampleFiles.map(f => ({ ...f, path: `${path === "/" ? "" : path}/${f.name}` }));
+      }
+      case "local_list_files": {
+        // Return children of the requested directory, never the parent itself.
+        // Reusing the root rows here made expanding Projects recurse forever.
+        const path = String(args?.path ?? "~/Desktop").replace(/^~(?=\/|$)/, "/Users/binliu").replace(/\/+$/, "");
+        if (path.endsWith("/Projects")) {
+          return [
+            { ...sampleFiles[2], name: "README.md", path: `${path}/README.md` },
+            { ...sampleFiles[3], name: "jsesc", path: `${path}/jsesc`, permissions: "lrwxr-xr-x", size: 18 },
+            { ...sampleFiles[2], name: "项目说明 — a long document name.md", path: `${path}/项目说明 — a long document name.md` },
+          ];
+        }
+        if (["/Users/binliu", "/Users/binliu/Desktop"].includes(path)) {
+          return sampleFiles.map(f => ({ ...f, path: `${path}/${f.name}` }));
+        }
+        return [];
+      }
       case "list_notepad_files":
         return [{ name: "notes.txt", size: 240, modified: "Aug 12 09:12" }];
       case "load_notepad":
@@ -127,16 +163,25 @@ if (!tauri) {
       case "delete_recording":
         recordings.delete(String(args?.id ?? ""));
         return null;
-      case "plugin:event|listen":
-        callbacks.set(args?.handler as number, (() => {}) as (...a: unknown[]) => void);
-        return args?.handler ?? 0;
-      case "plugin:event|unlisten":
+      case "plugin:event|listen": {
+        const event = String(args?.event ?? "");
+        const handler = Number(args?.handler ?? 0);
+        if (!listeners.has(event)) listeners.set(event, new Set());
+        listeners.get(event)!.add(handler);
+        return handler;
+      }
+      case "plugin:event|unlisten": {
+        listeners.get(String(args?.event ?? ""))?.delete(Number(args?.eventId ?? 0));
         return null;
+      }
       case "plugin:dialog|message":
         return "Yes";
       case "plugin:dialog|save":
       case "plugin:dialog|open":
         return null;
+      case "load_activity_history":
+        return [];
+      case "save_connections":
       case "save_settings":
       case "save_activity_history":
       case "save_custom_commands":
@@ -147,7 +192,7 @@ if (!tauri) {
       case "clear_known_hosts":
         return null;
       default:
-        return null;
+        throw new Error(`UI preview does not implement ${cmd}; use the desktop build for this action`);
     }
   };
 
@@ -168,5 +213,11 @@ if (!tauri) {
   (window as any).__TAURI_EVENT_PLUGIN_INTERNALS__ = {
     register: () => {},
     unregisterListener: () => {},
+  };
+  // Dev-preview helper for exercising event-driven UI (e.g. transfer bars).
+  (window as any).__wetermPreviewEmit = (event: string, payload: unknown) => {
+    const handlers = listeners.get(event);
+    if (!handlers) return;
+    for (const id of [...handlers]) callbacks.get(id)?.({ event, id, payload });
   };
 }

@@ -12,14 +12,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 20
+          node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - name: Install frontend dependencies
+        run: npm install
+      - name: Frontend tests
+        run: npm test
       - name: Frontend build
-        run: |
-          npm install
-          npm run build
+        run: npm run build
       - name: Rust check (both targets)
         run: |
           cd src-tauri

@@ -1,0 +1,107 @@
+        Info Looking up installed tauri packages to check mismatched versions...
+     Running beforeBuildCommand `npm run build`
+
+> weterm@1.0.1 build
+> tsc && vite build
+
+vite v6.4.3 building for production...
+transforming...
+✓ 1845 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                       0.61 kB │ gzip:   0.34 kB
+dist/assets/index-HJLtEDqp.css       63.36 kB │ gzip:  11.29 kB
+dist/assets/RecapPanel-DJ3Q0ZK4.js    3.98 kB │ gzip:   1.72 kB
+dist/assets/vendor-CYSfZuHu.js       11.79 kB │ gzip:   4.21 kB
+dist/assets/xterm-DgJRGhIz.js       284.43 kB │ gzip:  70.24 kB
+dist/assets/index-Ch0qfwed.js       372.41 kB │ gzip: 106.26 kB
+✓ built in 993ms
+   Compiling weterm v1.0.1 (/Users/binliu/Documents/Newapp/weterm-review/src-tauri)
+    Finished `release` profile [optimized] target(s) in 19.68s
+       Built application at: /Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/aarch64-apple-darwin/release/weterm
+    Bundling Weterm.app (/Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Weterm.app)
+     Signing with identity "-"
+Signing with identity "-"
+Signing /Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Weterm.app/Contents/MacOS/weterm
+/Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Weterm.app/Contents/MacOS/weterm: replacing existing signature
+Signing with identity "-"
+Signing /Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Weterm.app
+/Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Weterm.app: replacing existing signature
+        Warn skipping app notarization, no APPLE_ID & APPLE_PASSWORD & APPLE_TEAM_ID or APPLE_API_KEY & APPLE_API_ISSUER & APPLE_API_KEY_PATH environment variables found
+    Finished 1 bundle at:
+        /Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/aarch64-apple-darwin/release/bundle/macos/Weterm.app
+
+created: /Users/binliu/Documents/Newapp/weterm-review/releases/Weterm_1.0.1_aarch64.dmghdiutil: WARNING: 'hdiutil create -volname -format ...' is deprecated. Please use 'diskutil image create from/blank --volumeName --format ...' instead.
+
+正在检查“Protective Master Boot Record（MBR：0）”的校验和…
+Protective Master Boot Record（MBR：0）：已验证CRC32 $F98EFC01
+正在检查“GPT Header（Primary GPT Header：1）”的校验和…
+    GPT Header（Primary GPT Header：1）：已验证CRC32 $1B90C5AE
+正在检查“GPT Partition Data（Primary GPT Table：2）”的校验和…
+GPT Partition Data（Primary GPT Table：已验证CRC32 $E195CA6D
+正在检查“（Apple_Free：3）”的校验和…
+                      （Apple_Free：3）：已验证CRC32 $00000000
+正在检查“disk image（Apple_APFS：4）”的校验和…
+            disk image（Apple_APFS：4）：已验证CRC32 $02123FC8
+正在检查“（Apple_Free：5）”的校验和…
+                      （Apple_Free：5）：已验证CRC32 $00000000
+正在检查“GPT Partition Data（Backup GPT Table：6）”的校验和…
+GPT Partition Data（Backup GPT Table：：已验证CRC32 $E195CA6D
+正在检查“GPT Header（Backup GPT Header：7）”的校验和…
+     GPT Header（Backup GPT Header：7）：已验证CRC32 $6792C40C
+已验证CRC32 $6B9C02BE
+hdiutil: verify: checksum of "/Users/binliu/Documents/Newapp/weterm-review/releases/Weterm_1.0.1_aarch64.dmg" is VALID
+        Info Looking up installed tauri packages to check mismatched versions...
+     Running beforeBuildCommand `npm run build`
+
+> weterm@1.0.1 build
+> tsc && vite build
+
+vite v6.4.3 building for production...
+transforming...
+✓ 1845 modules transformed.
+rendering chunks...
+computing gzip size...
+dist/index.html                       0.61 kB │ gzip:   0.34 kB
+dist/assets/index-HJLtEDqp.css       63.36 kB │ gzip:  11.29 kB
+dist/assets/RecapPanel-DJ3Q0ZK4.js    3.98 kB │ gzip:   1.72 kB
+dist/assets/vendor-CYSfZuHu.js       11.79 kB │ gzip:   4.21 kB
+dist/assets/xterm-DgJRGhIz.js       284.43 kB │ gzip:  70.24 kB
+dist/assets/index-Ch0qfwed.js       372.41 kB │ gzip: 106.26 kB
+✓ built in 972ms
+   Compiling weterm v1.0.1 (/Users/binliu/Documents/Newapp/weterm-review/src-tauri)
+    Finished `release` profile [optimized] target(s) in 21.39s
+       Built application at: /Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/x86_64-apple-darwin/release/weterm
+    Bundling Weterm.app (/Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Weterm.app)
+     Signing with identity "-"
+Signing with identity "-"
+Signing /Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Weterm.app/Contents/MacOS/weterm
+Signing with identity "-"
+Signing /Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Weterm.app
+/Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Weterm.app: replacing existing signature
+        Warn skipping app notarization, no APPLE_ID & APPLE_PASSWORD & APPLE_TEAM_ID or APPLE_API_KEY & APPLE_API_ISSUER & APPLE_API_KEY_PATH environment variables found
+    Finished 1 bundle at:
+        /Users/binliu/Documents/Newapp/weterm-review/src-tauri/target/x86_64-apple-darwin/release/bundle/macos/Weterm.app
+
+created: /Users/binliu/Documents/Newapp/weterm-review/releases/Weterm_1.0.1_x86_64.dmghdiutil: WARNING: 'hdiutil create -volname -format ...' is deprecated. Please use 'diskutil image create from/blank --volumeName --format ...' instead.
+
+正在检查“Protective Master Boot Record（MBR：0）”的校验和…
+Protective Master Boot Record（MBR：0）：已验证CRC32 $0E5A2B1C
+正在检查“GPT Header（Primary GPT Header：1）”的校验和…
+    GPT Header（Primary GPT Header：1）：已验证CRC32 $41AD8EA1
+正在检查“GPT Partition Data（Primary GPT Table：2）”的校验和…
+GPT Partition Data（Primary GPT Table：已验证CRC32 $164F99D3
+正在检查“（Apple_Free：3）”的校验和…
+                      （Apple_Free：3）：已验证CRC32 $00000000
+正在检查“disk image（Apple_APFS：4）”的校验和…
+            disk image（Apple_APFS：4）：已验证CRC32 $99CA5417
+正在检查“（Apple_Free：5）”的校验和…
+                      （Apple_Free：5）：已验证CRC32 $00000000
+正在检查“GPT Partition Data（Backup GPT Table：6）”的校验和…
+GPT Partition Data（Backup GPT Table：：已验证CRC32 $164F99D3
+正在检查“GPT Header（Backup GPT Header：7）”的校验和…
+     GPT Header（Backup GPT Header：7）：已验证CRC32 $6E6E6BB5
+已验证CRC32 $F00835C1
+hdiutil: verify: checksum of "/Users/binliu/Documents/Newapp/weterm-review/releases/Weterm_1.0.1_x86_64.dmg" is VALID
+-rw-r--r--@ 1 binliu  staff   6.6M Oct 30 14:31 /Users/binliu/Documents/Newapp/weterm-review/releases/Weterm_1.0.1_aarch64.dmg
+-rw-r--r--@ 1 binliu  staff   6.8M Oct 30 14:31 /Users/binliu/Documents/Newapp/weterm-review/releases/Weterm_1.0.1_x86_64.dmg

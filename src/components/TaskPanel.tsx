@@ -175,7 +175,8 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{i + 1}</span>
                         {arrow(mt)}
                         <span className="tp-task-name" title={taskPathDesc(mt)}>{taskFileName(mt)}</span>
-                        <button className="tp-cancel" onClick={() => onCancel(mt.id)} title="Cancel"><X size={12} /></button>
+                        <button className="tp-cancel" onClick={() => onCancel(mt.id)} title="Cancel transfer"
+                            aria-label="Cancel transfer"><X size={12} /></button>
                       </div>
                       <div className="tp-task-path" title={taskPathDesc(mt)}>{taskPathDesc(mt)}</div>
                       <div className="tp-task-row2">
@@ -213,7 +214,8 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{activeTransfers.length + i + 1}</span>
                         {arrow(t)}
                         <span className="tp-task-name" title={taskPathDesc(t)}>{taskFileName(t)}</span>
-                        <button className="tp-cancel" onClick={() => onCancel(t.id)} title="Cancel"><X size={12} /></button>
+                        <button className="tp-cancel" onClick={() => onCancel(t.id)} title="Cancel transfer"
+                            aria-label="Cancel transfer"><X size={12} /></button>
                       </div>
                       <div className="tp-task-path" title={taskPathDesc(t)}>{taskPathDesc(t)}</div>
                       <div className="tp-task-row2">
@@ -241,7 +243,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                       </div>
                       <div className="tp-task-path" title={taskPathDesc(mt)}>{taskPathDesc(mt)}</div>
                       <div className="tp-task-row2">
-                        <span className="tp-progress-text">{mt.total > 0 ? `${fmt(mt.written)}/${fmt(mt.total)}` : "—"}</span>
+                        <span className="tp-progress-text">{mt.status === "error" ? mt.error || "Transfer failed" : mt.status === "cancelled" ? "Cancelled" : mt.total > 0 ? `${fmt(mt.written)}/${fmt(mt.total)}` : "Completed"}</span>
                       </div>
                     </div>
                     );

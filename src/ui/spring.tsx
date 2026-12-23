@@ -1,3 +1,4 @@
+import { createPortal } from "react-dom";
 import { useEffect, useRef, useState } from "react";
 import type { CSSProperties, HTMLAttributes, ReactNode } from "react";
 
@@ -100,8 +101,7 @@ export function useSpringPresence(show: boolean, motion: Motion = "pop", config?
     : {
         opacity: progress,
         transform: `translate3d(0, ${(1 - progress) * 10}px, 0) scale(${0.96 + 0.04 * progress})`,
-        filter: `blur(${(1 - progress) * 8}px)`,
-        willChange: "opacity, transform, filter",
+        willChange: "opacity, transform",
       };
 
   return { mounted, style };
@@ -116,11 +116,12 @@ interface SpringSurfaceProps extends HTMLAttributes<HTMLDivElement> {
 export function SpringSurface({ show, motion = "pop", style, children, ...rest }: SpringSurfaceProps) {
   const { mounted, style: springStyle } = useSpringPresence(show, motion);
   if (!mounted) return null;
-  return (
-    <div style={{ ...style, ...springStyle }} {...rest}>
+  const content = (
+    <div style={{ ...style, ...springStyle, pointerEvents: show ? undefined : "none" }} {...rest}>
       {children}
     </div>
   );
+  return rest.className?.includes("context-menu") ? createPortal(content, document.body) : content;
 }
 
 interface ModalProps extends HTMLAttributes<HTMLDivElement> {
@@ -142,20 +143,34 @@ export function Modal({
   children,
   ...rest
 }: ModalProps) {
+  const rootRef = useRef<HTMLDivElement>(null);
+  const closeRef = useRef(onClose); closeRef.current = onClose;
+  useEffect(() => {
+    if (!show) return;
+    const previous = document.activeElement as HTMLElement | null;
+    const focusable = () => Array.from(rootRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]') ?? []).filter(el => el.getClientRects().length);
+    const frame = requestAnimationFrame(() => (focusable()[0] ?? rootRef.current)?.focus());
+    const key = (e: KeyboardEvent) => {
+      const dialogs = document.querySelectorAll('[role="dialog"][aria-modal="true"]');
+      if (dialogs[dialogs.length - 1] !== rootRef.current) return;
+      if (e.key === "Escape") { e.preventDefault(); e.stopPropagation(); closeRef.current?.(); }
+      if (e.key === "Tab") {
+        const items = focusable(); const first = items[0]; const last = items[items.length - 1];
+        if (!first) { e.preventDefault(); rootRef.current?.focus(); }
+        else if (e.shiftKey && (document.activeElement === first || !rootRef.current?.contains(document.activeElement))) { e.preventDefault(); last.focus(); }
+        else if (!e.shiftKey && (document.activeElement === last || !rootRef.current?.contains(document.activeElement))) { e.preventDefault(); first.focus(); }
+      }
+    };
+    document.addEventListener("keydown", key, true);
+    return () => { cancelAnimationFrame(frame); document.removeEventListener("keydown", key, true); if (previous?.isConnected) previous.focus(); };
+  }, [show]);
   const panel = `modal${className ? ` ${className}` : ""}${panelClassName ? ` ${panelClassName}` : ""}`;
-  return (
-    <SpringSurface show={show} motion="fade" className="modal-overlay" onClick={onClose}>
-      <SpringSurface
-        show={show}
-        motion="pop"
-        className={panel}
-        style={{ width, maxWidth, ...style }}
-        onClick={e => e.stopPropagation()}
-        {...rest}
-      >
+  return createPortal(
+    <SpringSurface show={show} motion="fade" className="modal-overlay" onClick={e => { if (e.target === e.currentTarget) onClose?.(); }}>
+      <div {...rest} ref={rootRef} role="dialog" aria-modal={show ? "true" : undefined} aria-label={rest['aria-label'] || "Weterm dialog"} tabIndex={-1} className={panel} style={{ width, maxWidth, ...style }}>
         {children}
-      </SpringSurface>
-    </SpringSurface>
+      </div>
+    </SpringSurface>, document.body,
   );
 }
 

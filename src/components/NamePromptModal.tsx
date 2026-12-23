@@ -1,3 +1,4 @@
+import { validateFileName } from "../logic";
 import { useEffect, useRef, useState } from "react";
 import { Modal } from "../ui/spring";
 
@@ -39,16 +40,12 @@ export default function NamePromptModal({
     if (!show) return;
     inputRef.current?.focus();
     inputRef.current?.select();
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-    };
-    document.addEventListener("keydown", onKey);
-    return () => document.removeEventListener("keydown", onKey);
-  }, [show, onClose]);
+  }, [show]);
 
   const submit = async () => {
     const v = value.trim();
     if (!v || busy) return;
+    const problem = validateFileName(v); if (problem) { setErr(problem); return; }
     setBusy(true);
     setErr("");
     try {
@@ -61,7 +58,7 @@ export default function NamePromptModal({
   };
 
   return (
-    <Modal show={show} onClose={onClose} width={380}>
+    <Modal show={show} onClose={busy ? undefined : onClose} width={380}>
       <h3>{title}</h3>
       <div className="fg">
         <label>{label}</label>

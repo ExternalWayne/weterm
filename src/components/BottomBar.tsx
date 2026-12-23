@@ -1,7 +1,11 @@
-import type { StatusInfo } from "../App";
+import { useCallback, useSyncExternalStore } from "react";
+import type { StatusInfo, TransferItem } from "../App";
+import { progressStore } from "../progressStore";
+import { summarizeTransfers } from "../transferSummary";
 
 interface Props {
   statusInfo: StatusInfo;
+  transfers: TransferItem[];
   isConnected: boolean;
   showCpu: boolean;
   showMem: boolean;
@@ -30,6 +34,20 @@ function toPct(v: string): number {
   return Number.isFinite(n) ? Math.max(0, Math.min(100, n)) : 0;
 }
 
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${Math.round(n)} B`;
+  if (n < 1048576) return `${(n / 1024).toFixed(n < 10240 ? 1 : 0)} KB`;
+  if (n < 1073741824) return `${(n / 1048576).toFixed(1)} MB`;
+  return `${(n / 1073741824).toFixed(2)} GB`;
+}
+
+function fmtSpeed(s: number): string {
+  if (!Number.isFinite(s) || s <= 0) return "0 B/s";
+  if (s < 1024) return `${Math.round(s)} B/s`;
+  if (s < 1048576) return `${(s / 1024).toFixed(s < 10240 ? 1 : 0)} KB/s`;
+  return `${(s / 1048576).toFixed(1)} MB/s`;
+}
+
 function Ring({ value, color, label, title }: {
   value: number;
   color: string;
@@ -52,8 +70,13 @@ function Ring({ value, color, label, title }: {
 }
 
 export default function BottomBar({
-  statusInfo, isConnected, showCpu, showMem, showLoginTime, showDuration, statusStyle,
+  statusInfo, transfers, isConnected, showCpu, showMem, showLoginTime, showDuration, statusStyle,
 }: Props) {
+  const subscribe = useCallback((cb: () => void) => progressStore.subscribe(cb), []);
+  const getSnapshot = useCallback(() => progressStore.getSnapshot(), []);
+  const liveProgress = useSyncExternalStore(subscribe, getSnapshot);
+  const summaries = summarizeTransfers(transfers, liveProgress);
+
   const anyInfo = showCpu || showMem || showLoginTime || showDuration;
   const memTotal = parseFloat(statusInfo.memTotalGb);
   const memUsed = parseFloat(statusInfo.memUsedGb);
@@ -116,6 +139,37 @@ export default function BottomBar({
           <span className="bb-item muted">Not connected</span>
         )}
       </div>
+      {summaries.length > 0 && (
+        <div className="bb-transfers" aria-label="Active file transfers">
+          {summaries.map(s => {
+            const pct = Math.round(s.percent);
+            const dirLabel = s.direction === "download" ? "Download" : "Upload";
+            const title = s.total > 0
+              ? `${dirLabel}${s.count > 1 ? ` (${s.count} items)` : ""}: ${pct}% · ${fmtBytes(s.written)} / ${fmtBytes(s.total)}${s.speed > 0 ? ` · ${fmtSpeed(s.speed)}` : ""}`
+              : `${dirLabel}${s.count > 1 ? ` (${s.count} items)` : ""}: ${s.waiting ? "queued" : "starting"}`;
+            return (
+              <span key={s.direction} className={`bb-transfer ${s.direction}`} title={title}>
+                <span className="bb-transfer-arrow" aria-hidden="true">{s.direction === "download" ? "↓" : "↑"}</span>
+                {s.count > 1 && <span className="bb-transfer-count" aria-label={`${s.count} transfers`}>{s.count}</span>}
+                <span
+                  className={`bb-transfer-track${s.total > 0 ? "" : " indeterminate"}`}
+                  role="progressbar"
+                  aria-label={`${dirLabel} progress`}
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={s.total > 0 ? pct : undefined}
+                >
+                  <span className="bb-transfer-fill" style={{ width: `${s.total > 0 ? s.percent : 35}%` }} />
+                </span>
+                <span className="bb-transfer-pct">{s.total > 0 ? `${pct}%` : "…"}</span>
+                <span className="bb-transfer-speed">
+                  {s.waiting ? "Queued" : s.speed > 0 ? fmtSpeed(s.speed) : "Starting…"}
+                </span>
+              </span>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }
