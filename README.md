@@ -22,10 +22,6 @@
 > 本软件目前仅在 **Apple Silicon (M 系列芯片)** 设备上测试通过。Intel 版本和通用版本尚未经过测试。  
 > This software has only been tested on **Apple Silicon (M-series)** devices. Intel and Universal builds are untested.
 
-> ⚠️ **已知问题 / Known Issues**  
-> 部分功能仍在持续改进中，例如文件/文件夹重命名功能。  
-> Some features (e.g., rename) are still being actively improved.
-
 > 📧 **反馈 / Feedback:** weterm@foxmail.com
 
 ---
@@ -75,17 +71,6 @@
 > 如您在 Intel Mac 上使用，欢迎反馈运行情况。
 > If you are using an Intel Mac, feedback on your experience is welcome.
 
-### ⚠️ 已知问题 / Known Issues
-
-> 部分功能仍存在问题，正在持续改进中，包括但不限于：
-> Some features still have issues and are being actively improved, including but not limited to:
->
-> * 文件/文件夹重命名功能 / File/folder rename functionality
-> * 大文件传输时的性能优化 / Performance optimization for large file transfers
-> * 部分 UI 交互细节 / Some UI interaction details
->
-> **期待您的反馈！欢迎发送邮件至 / Feedback welcome! Email us at: weterm@foxmail.com**
-
 ### 安装步骤 / Installation Steps
 
 1. 下载对应架构的 DMG 文件 / Download the DMG file for your architecture
@@ -118,6 +103,12 @@ Weterm is a MobaXterm-inspired macOS SSH/SFTP client built with Tauri v2, blendi
 
 **密码存储 / Password Storage:**
 * 密码安全存储在 macOS 钥匙串中 / Passwords are securely stored in macOS Keychain
+* 通过 `/usr/bin/security` CLI 写入 `com.weterm.ssh.v2` 条目，ACL 稳定不随应用升级变化 / Written via the `/usr/bin/security` CLI into `com.weterm.ssh.v2` items with a stable ACL that survives app upgrades
+
+**首次连接服务器身份确认 / Server Identity Verification:**
+* 首次连接时在认证前弹出 **Verify Server Identity** 窗口，展示主机、密钥类型与 SHA-256 指纹 / On first connect a **Verify Server Identity** dialog shows host, key type and SHA-256 fingerprint **before** any credentials are sent
+* 明确点击 **Trust and Connect** 才写入 known_hosts 并继续；选择 **Not Now** 或关闭窗口不留下任何记录 / Only **Trust and Connect** writes to known_hosts; **Not Now** or closing the window records nothing
+* 已知主机密钥变更时阻止连接并提示差异 / Connections are blocked with a diff warning when a known host key changes
 
 ---
 
@@ -182,6 +173,12 @@ Each column can be independently toggled in Settings:
 | **所有者 / Owner** | 文件所有者与组 / File owner and group | `root:wheel` |
 | **修改时间 / Modified** | 最后修改日期 / Last modified date | `2025-07-30` |
 | **大小 / Size** | 文件大小 / File size | `1.5GB`, `256KB` |
+
+### 列宽调整 / Column Resizing
+* 拖动 **Perms / Owner / Modified / Size** 列头左缘的手柄可调整列宽（24–200px），文件名列自动占据剩余空间
+* **双击手柄**恢复该列默认宽度；列宽跨启动保留
+* 拖动 **文件栏与终端栏之间**的分隔条可调整整个文件面板的宽度
+* Drag the handle at the left edge of the **Perms / Owner / Modified / Size** headers to resize columns (24–200px); the Name column takes the remaining space. **Double-click a handle** to reset that column to its default width. Column widths persist across launches. Drag the divider between the file panel and the terminal to resize the whole file panel.
 
 ### 文件搜索 / File Search
 * 文件列表上方有搜索过滤栏 / Search filter bar at the top of file list
@@ -281,9 +278,11 @@ Drag-and-drop is one of Weterm's core features, supporting file transfers in mul
 **Action:** Drag files from Weterm out to macOS Finder
 
 **行为 / Behavior:**
-- **本地文件** — 直接提供 `file://` URI，Finder 可立即使用 / **Local files** — Provides `file://` URI directly, Finder can use immediately
-- **远程文件** — 点击文件时自动预缓存到 `~/.weterm/cache/`，拖拽时使用缓存路径 / **Remote files** — Auto-caches on click to `~/.weterm/cache/`, uses cached path for drag
-- 配合 Finder 的 `text/uri-list` 协议实现 / Implemented via Finder's `text/uri-list` protocol
+- 采用 macOS 原生文件承诺（**NSFilePromiseProvider**），文件会**实际保存到拖放落点**，而非仅提供 URI / Uses macOS native file promises (**NSFilePromiseProvider**) — files are **actually saved to the drop location**, not just URI references
+- **本地与远程文件均支持**：远程文件先写入 `.weterm-*.part` 暂存文件，成功后原子提交（不覆盖已有文件） / **Both local and remote files**: remote files stream into a `.weterm-*.part` staging file, then commit atomically without overwriting
+- 支持递归整个文件夹与批量拖拽 / Supports recursive folders and batch drags
+- 同名冲突直接报错；失败或取消自动清理暂存文件 / Name conflicts error out; failed or cancelled drags clean up staging files
+- 下载任务出现在任务面板中，带实时进度 / Download tasks appear in the Task Panel with live progress
 
 ### 场景 6：拖拽文件到终端 / Scenario 6: Drag to Terminal
 
@@ -359,6 +358,11 @@ All file transfer tasks are centrally managed in the right-side Task Panel.
 * **方向箭头** — 上传 ↑（蓝色）/ 下载 ↓（绿色） / **Direction arrow** — Upload ↑ (blue) / Download ↓ (green)
 * **文件名** — 自动换行显示，不再截断 / **File name** — Auto-wraps, no longer truncated
 * **传输路径** — 完整的源→目标路径，支持自动换行 / **Transfer path** — Full source→destination path with auto-wrap
+
+### 状态栏传输进度 / Status Bar Progress
+* 底部状态栏按 **下载 / 上传方向聚合**显示活动传输，含进度条、百分比与实时网速 / The bottom status bar aggregates active transfers by **download/upload direction**, with progress bars, percentages and live speed
+* 多个同向任务显示**数量徽标**，任务完成后自动消失 / Multiple same-direction tasks show a **count badge**; entries disappear automatically on completion
+* 下载与上传各占一行纵向排列，状态栏高度自适应 / Downloads and uploads stack vertically; the bar grows as needed
 * **进度条** — 实时更新 / **Progress bar** — Real-time updates
 * **速度** — 实时传输速度 / **Speed** — Real-time transfer speed
 * **预估时间** — 剩余时间预估 / **ETA** — Estimated time remaining
