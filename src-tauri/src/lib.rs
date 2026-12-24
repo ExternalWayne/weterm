@@ -876,6 +876,26 @@ async fn start_windows_drag_out(
             .map_err(|e| e.to_string())?
             .insert(file.transfer_id.clone(), session_id.clone());
         let destination = stage_dir.join(&file.name);
+        // Register the task in the panel before downloading, exactly like the
+        // macOS file-promise path does; without this the progress/completion
+        // events below have no matching item and the panel stays empty while
+        // the staging download runs.
+        let _ = app.emit(
+            "native-transfer-started",
+            serde_json::json!({
+                "id": file.transfer_id,
+                "name": format!("{} → {}", file.remote_path, destination.display()),
+                "direction": "download",
+                "written": 0,
+                "total": 0,
+                "speed": 0,
+                "eta": 0,
+                "status": "waiting",
+                "srcPath": file.remote_path,
+                "dstPath": destination.to_string_lossy(),
+                "sessionId": session_id,
+            }),
+        );
         let result = async_runtime::spawn_blocking({
             let sess = Arc::clone(&sess);
             let app = app.clone();
