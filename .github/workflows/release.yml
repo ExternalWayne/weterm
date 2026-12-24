@@ -20,15 +20,44 @@ jobs:
       - uses: actions/checkout@v4
 
       # macOS: the DMGs and their SHA-256 sums in releases/ are built and
-      # verified locally before tagging (hdiutil verify + codesign). Publish
-      # exactly those artifacts so the release matches the audited binaries.
+      # verified locally before tagging (hdiutil verify). Publish exactly
+      # those artifacts so the release matches the audited binaries.
+      - name: Remove legacy macOS release assets
+        if: runner.os == 'macOS'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python3 - <<'PY'
+          import json, os, urllib.request
+          token = os.environ["GH_TOKEN"]
+          repo = os.environ["GITHUB_REPOSITORY"]
+          tag = os.environ["GITHUB_REF_NAME"]
+          req = urllib.request.Request(
+              f"https://api.github.com/repos/{repo}/releases/tags/{tag}",
+              headers={"Authorization": f"Bearer {token}"},
+          )
+          try:
+              data = json.load(urllib.request.urlopen(req))
+          except Exception:
+              data = {"assets": []}
+          for a in data.get("assets", []):
+              n = a["name"]
+              if n.startswith("Weterm_1.1.0_") or n == "SHA256SUMS-1.1.0.txt":
+                  d = urllib.request.Request(
+                      f"https://api.github.com/repos/{repo}/releases/assets/{a['id']}",
+                      method="DELETE",
+                      headers={"Authorization": f"Bearer {token}"},
+                  )
+                  urllib.request.urlopen(d).read()
+                  print("deleted", n)
+          PY
       - name: Publish macOS release
         if: runner.os == 'macOS'
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            releases/Weterm_1.1.0_*.dmg
-            releases/SHA256SUMS-1.1.0.txt
+            releases/Weterm_1.1.5_*.dmg
+            releases/SHA256SUMS-1.1.5.txt
 
       # Windows: build the NSIS installer fresh on the tag; artifacts carry
       # the tag name so the filename is predictable.
