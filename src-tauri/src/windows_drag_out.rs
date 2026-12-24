@@ -68,7 +68,7 @@ impl HdropDataObject {
             return false;
         };
         format.cfFormat == CF_HDROP.0
-            && (format.dwAspect & DVASPECT_CONTENT.0 as u32) != 0
+            && (format.dwAspect & DVASPECT_CONTENT.0) != 0
             && (format.tymed & TYMED_HGLOBAL.0 as u32) != 0
     }
 }
@@ -244,7 +244,7 @@ pub fn run_file_drag(paths: &[PathBuf]) -> Result<(), String> {    let validated
     let formatetc = FORMATETC {
         cfFormat: CF_HDROP.0,
         ptd: std::ptr::null_mut(),
-        dwAspect: DVASPECT_CONTENT.0 as u32,
+        dwAspect: DVASPECT_CONTENT.0,
         lindex: -1,
         tymed: TYMED_HGLOBAL.0 as u32,
     };

@@ -2577,7 +2577,7 @@ async fn get_default_local_dir() -> Result<String, String> {
         let home = home_dir().ok_or_else(|| "No HOME".to_string())?;
         #[cfg(target_os = "windows")]
         {
-            return Ok(home);
+            Ok(home)
         }
         #[cfg(not(target_os = "windows"))]
         {
