@@ -2583,6 +2583,72 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Reveal a path in the OS file manager (Finder on macOS, Explorer on
+/// Windows). `path` may be a file or a directory. This lives in Rust because
+/// tauri-plugin-shell's JS `open()` requires an extra plugin config gate and
+/// is deprecated; a native command works identically on both platforms.
+#[tauri::command]
+async fn reveal_in_file_manager(path: String) -> Result<(), String> {
+    let expanded = resolve_tilde(&path);
+    async_runtime::spawn_blocking(move || {
+        let p = std::path::Path::new(&expanded);
+        if !p.exists() {
+            // Fall back to the nearest existing ancestor.
+            let mut ancestor = p;
+            while !ancestor.exists() {
+                match ancestor.parent() {
+                    Some(parent) => ancestor = parent,
+                    None => return Err(format!("Path does not exist: {expanded}")),
+                }
+            }
+            return reveal(ancestor);
+        }
+        reveal(p)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+fn reveal(p: &std::path::Path) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        let mut cmd = std::process::Command::new("open");
+        if !p.is_dir() {
+            cmd.arg("-R"); // reveal the file in Finder
+        }
+        cmd.arg(p.to_string_lossy().as_ref());
+        cmd.spawn().map_err(|e| e.to_string())?;
+        Ok(())
+    }
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        // explorer.exe /select,"path" highlights the item; a plain path opens the folder.
+        if p.is_dir() {
+            std::process::Command::new("explorer")
+                .arg(p.to_string_lossy().as_ref())
+                .creation_flags(0x08000000) // CREATE_NO_WINDOW
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        } else {
+            std::process::Command::new("explorer")
+                .raw_arg(format!("/select,\"{}\"", p.to_string_lossy()))
+                .creation_flags(0x08000000)
+                .spawn()
+                .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    {
+        std::process::Command::new("xdg-open")
+            .arg(p.to_string_lossy().as_ref())
+            .spawn()
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    }
+}
+
 #[tauri::command]
 async fn get_home_dir() -> Result<String, String> {
     async_runtime::spawn_blocking(|| home_dir().ok_or_else(|| "No HOME".to_string()))
@@ -3173,6 +3239,7 @@ pub fn run() {
             load_notepad,
             save_notepad,
             delete_notepad_file,
+            reveal_in_file_manager,
             export_notepad,
         ])
         .build(tauri::generate_context!())

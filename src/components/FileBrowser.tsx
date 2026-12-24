@@ -484,6 +484,9 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
     }
     (window as any).__weterm_drag = payload;
     (window as any).__weterm_custom_drag = { startX: e.clientX, startY: e.clientY, moved: false };
+    // Capture the pointer so pointermove/pointerup keep firing on this element
+    // even if the row is re-rendered or the cursor crosses other elements.
+    try { (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId); } catch { /* optional */ }
     if (type === "remote") {
       (window as any).__weterm_pending_download = payload;
     }

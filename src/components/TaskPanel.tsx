@@ -3,7 +3,7 @@ import {
   ArrowDown, ArrowUp, Check, CircleSlash, FolderOpen, History, ListTodo,
   MoveDown, MoveUp, Search, X,
 } from "lucide-react";
-import { open } from "@tauri-apps/plugin-shell";
+import { invoke } from "@tauri-apps/api/core";
 import type { TransferItem } from "../App";
 import type { ActivityEntry } from "../types";
 import { pathBaseName } from "../platform";
@@ -48,6 +48,13 @@ function taskPathDesc(t: TransferItem): string {
   return t.name ?? "?";
 }
 
+/// True when a transfer destination is a path this machine can open in its
+/// file manager — i.e. a local path (POSIX absolute, ~/ or Windows drive).
+function isLocalDestPath(p?: string | null): boolean {
+  if (!p) return false;
+  return p.startsWith("/") || p.startsWith("~") || /^[A-Za-z]:[\\/]/.test(p);
+}
+
 /// Source → destination rendered with distinct colors: the source path in
 /// the normal foreground color and the destination path in green, so the
 /// direction of every transfer is readable at a glance.
@@ -67,13 +74,10 @@ function TaskPath({ t }: { t: TransferItem }) {
 /// Reveal the transfer destination (parent folder of the file) in the OS
 /// file manager. Works on macOS (Finder) and Windows (Explorer) alike.
 async function openDestination(t: TransferItem): Promise<void> {
-  const target = t.dstPath || (t.direction === "download" ? "" : "");
+  const target = t.dstPath;
   if (!target) return;
-  // Show the containing folder, not the file itself.
-  const idx = Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\"));
-  const folder = idx > 0 ? target.slice(0, idx) : target;
   try {
-    await open(folder);
+    await invoke("reveal_in_file_manager", { path: target });
   } catch (e) {
     console.error("Open destination failed:", e);
   }
@@ -208,7 +212,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{i + 1}</span>
                         {arrow(mt)}
                         <span className="tp-task-name" title={taskPathDesc(mt)}>{taskFileName(mt)}</span>
-                        {mt.dstPath && (
+                        {isLocalDestPath(mt.dstPath) && (
                           <button className="tp-open-dest" onClick={() => void openDestination(mt)} title="Open destination folder"
                               aria-label="Open destination folder"><FolderOpen size={12} /></button>
                         )}
@@ -251,7 +255,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{activeTransfers.length + i + 1}</span>
                         {arrow(t)}
                         <span className="tp-task-name" title={taskPathDesc(t)}>{taskFileName(t)}</span>
-                        {t.dstPath && (
+                        {isLocalDestPath(t.dstPath) && (
                           <button className="tp-open-dest" onClick={() => void openDestination(t)} title="Open destination folder"
                               aria-label="Open destination folder"><FolderOpen size={12} /></button>
                         )}
@@ -278,7 +282,7 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{activeTransfers.length + waitingTransfers.length + i + 1}</span>
                         {arrow(mt)}
                         <span className="tp-task-name" title={taskPathDesc(mt)}>{taskFileName(mt)}</span>
-                        {mt.dstPath && (
+                        {isLocalDestPath(mt.dstPath) && (
                           <button className="tp-open-dest" onClick={() => void openDestination(mt)} title="Open destination folder"
                               aria-label="Open destination folder"><FolderOpen size={12} /></button>
                         )}

@@ -94,7 +94,7 @@ export default function App() {
   }, []);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [dragOver, setDragOver] = useState<"top" | "bottom" | null>(null);
-  const [dragGhost, setDragGhost] = useState<{ x: number; y: number; label: string; count: number; isDirectory: boolean; isLink: boolean } | null>(null);
+  const [dragGhost, setDragGhost] = useState<{ x: number; y: number; label: string; count: number; isDirectory: boolean; isLink: boolean; overFolder?: boolean } | null>(null);
   const [termDragOver, setTermDragOver] = useState(false);
   const [refreshKey, setRefreshKey] = useState(0);
   /// Prefill connection form from history click (avoids window.prompt in webview)
@@ -2053,6 +2053,7 @@ export default function App() {
           x: e.clientX + 14, y: e.clientY + 14,
           label: first?.name || "Drag", count: payload?.length ?? 0,
           isDirectory: !!first?.is_dir, isLink: !!first?.permissions?.startsWith("l"),
+          overFolder: !!rowPath,
         });
 
         // Initiate a real AppKit file-promise drag at the window boundary.
@@ -2482,7 +2483,7 @@ export default function App() {
       />
       <ToastHost />
       {dragGhost && (
-        <div className="drag-ghost" aria-hidden="true" style={{ transform: `translate3d(${dragGhost.x}px, ${dragGhost.y}px, 0)` }}>
+        <div className={`drag-ghost${dragGhost.overFolder ? " over-folder" : ""}`} aria-hidden="true" style={{ transform: `translate3d(${dragGhost.x}px, ${dragGhost.y}px, 0)` }}>
           <FileItemIcon isDirectory={dragGhost.isDirectory} isLink={dragGhost.isLink} />
           <span className="drag-ghost-label">{dragGhost.label}</span>
           {dragGhost.count > 1 && <span className="drag-ghost-count">{dragGhost.count}</span>}

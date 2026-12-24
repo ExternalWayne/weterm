@@ -567,6 +567,11 @@ html.drag-active .fb-row.drop-target {
   background: color-mix(in srgb, var(--ac) 22%, transparent);
   outline: 1.5px solid color-mix(in srgb, var(--ac) 80%, transparent);
   outline-offset: -1.5px;
+  animation: drop-target-pulse 0.9s ease-in-out infinite;
+}
+@keyframes drop-target-pulse {
+  0%, 100% { outline-offset: -1.5px; }
+  50% { outline-offset: -4px; }
 }
 .fb-row.selected { background: var(--accent-soft); }
 .fb-row.selected:hover { background: color-mix(in srgb, var(--ac) 26%, transparent); }
@@ -1336,6 +1341,12 @@ html.drag-active .fb-row.drop-target {
   white-space: nowrap;
 }
 .drag-ghost-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* While hovering a folder row, the ghost gains an accent ring so the user
+   sees the drop will go INTO that folder (Explorer/Finder style). */
+.drag-ghost.over-folder {
+  border-color: var(--ac);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ac) 55%, transparent), var(--shadow-3);
+}
 .drag-ghost-count {
   flex-shrink: 0; min-width: 20px; height: 20px; padding: 0 5px;
   display: grid; place-items: center; border-radius: 10px;
