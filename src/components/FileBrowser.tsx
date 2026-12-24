@@ -64,6 +64,7 @@ const FileRow = memo(function FileRow({
       onDoubleClick={() => onRowDblClick(f.path)}
       title={`${f.is_dir ? "Folder" : "File"}: ${f.path}${f._sizeDisp ? ` — ${f._sizeDisp}` : ""}`}
       onContextMenu={e => onRowCtxMenu(e, f.path)}
+      data-row-path={f.is_dir ? f.path : undefined}
     >
       <span className="fb-check-cell" onClick={e => onCheckClick(e, f.path)}>
         <span className={`fb-check${isSelected ? " checked" : ""}`}>
@@ -122,6 +123,7 @@ const TreeFileRow = memo(function TreeFileRow({
       onDoubleClick={() => onRowDblClick(f.path)}
       title={`${f.is_dir ? "Folder" : "File"}: ${f.path}${f._sizeDisp ? ` — ${f._sizeDisp}` : ""}`}
       onContextMenu={e => onRowCtxMenu(e, f.path)}
+      data-row-path={f.is_dir ? f.path : undefined}
     >
       <span className="fb-check-cell" onClick={e => onCheckClick(e, f.path)}>
         <span className={`fb-check${isSelected ? " checked" : ""}`}>

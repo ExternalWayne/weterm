@@ -1,8 +1,9 @@
 import { useState, memo, useSyncExternalStore, useCallback } from "react";
 import {
-  ArrowDown, ArrowUp, Check, CircleSlash, History, ListTodo,
+  ArrowDown, ArrowUp, Check, CircleSlash, FolderOpen, History, ListTodo,
   MoveDown, MoveUp, Search, X,
 } from "lucide-react";
+import { open } from "@tauri-apps/plugin-shell";
 import type { TransferItem } from "../App";
 import type { ActivityEntry } from "../types";
 import { pathBaseName } from "../platform";
@@ -45,6 +46,37 @@ function taskFileName(t: TransferItem): string {
 function taskPathDesc(t: TransferItem): string {
   if (t.srcPath && t.dstPath) return `${t.srcPath} → ${t.dstPath}`;
   return t.name ?? "?";
+}
+
+/// Source → destination rendered with distinct colors: the source path in
+/// the normal foreground color and the destination path in green, so the
+/// direction of every transfer is readable at a glance.
+function TaskPath({ t }: { t: TransferItem }) {
+  if (t.srcPath && t.dstPath) {
+    return (
+      <span className="tp-task-path">
+        <span className="tp-path-src">{t.srcPath}</span>
+        <span className="tp-path-arrow"> → </span>
+        <span className="tp-path-dst">{t.dstPath}</span>
+      </span>
+    );
+  }
+  return <span className="tp-task-path">{t.name ?? "?"}</span>;
+}
+
+/// Reveal the transfer destination (parent folder of the file) in the OS
+/// file manager. Works on macOS (Finder) and Windows (Explorer) alike.
+async function openDestination(t: TransferItem): Promise<void> {
+  const target = t.dstPath || (t.direction === "download" ? "" : "");
+  if (!target) return;
+  // Show the containing folder, not the file itself.
+  const idx = Math.max(target.lastIndexOf("/"), target.lastIndexOf("\\"));
+  const folder = idx > 0 ? target.slice(0, idx) : target;
+  try {
+    await open(folder);
+  } catch (e) {
+    console.error("Open destination failed:", e);
+  }
 }
 
 export default memo(function TaskPanel({ transfers, transferHistory, onCancel, onDoubleClick, width, maxDisplay }: Props) {
@@ -176,10 +208,14 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{i + 1}</span>
                         {arrow(mt)}
                         <span className="tp-task-name" title={taskPathDesc(mt)}>{taskFileName(mt)}</span>
+                        {mt.dstPath && (
+                          <button className="tp-open-dest" onClick={() => void openDestination(mt)} title="Open destination folder"
+                              aria-label="Open destination folder"><FolderOpen size={12} /></button>
+                        )}
                         <button className="tp-cancel" onClick={() => onCancel(mt.id)} title="Cancel transfer"
                             aria-label="Cancel transfer"><X size={12} /></button>
                       </div>
-                      <div className="tp-task-path" title={taskPathDesc(mt)}>{taskPathDesc(mt)}</div>
+                      <div title={taskPathDesc(mt)}><TaskPath t={mt} /></div>
                       <div className="tp-task-row2">
                         {mt.total > 0 ? (
                           <>
@@ -215,10 +251,14 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{activeTransfers.length + i + 1}</span>
                         {arrow(t)}
                         <span className="tp-task-name" title={taskPathDesc(t)}>{taskFileName(t)}</span>
+                        {t.dstPath && (
+                          <button className="tp-open-dest" onClick={() => void openDestination(t)} title="Open destination folder"
+                              aria-label="Open destination folder"><FolderOpen size={12} /></button>
+                        )}
                         <button className="tp-cancel" onClick={() => onCancel(t.id)} title="Cancel transfer"
                             aria-label="Cancel transfer"><X size={12} /></button>
                       </div>
-                      <div className="tp-task-path" title={taskPathDesc(t)}>{taskPathDesc(t)}</div>
+                      <div title={taskPathDesc(t)}><TaskPath t={t} /></div>
                       <div className="tp-task-row2">
                         <span className="tp-starting">Waiting for slot...</span>
                       </div>
@@ -238,11 +278,15 @@ export default memo(function TaskPanel({ transfers, transferHistory, onCancel, o
                         <span className="tp-task-idx">{activeTransfers.length + waitingTransfers.length + i + 1}</span>
                         {arrow(mt)}
                         <span className="tp-task-name" title={taskPathDesc(mt)}>{taskFileName(mt)}</span>
+                        {mt.dstPath && (
+                          <button className="tp-open-dest" onClick={() => void openDestination(mt)} title="Open destination folder"
+                              aria-label="Open destination folder"><FolderOpen size={12} /></button>
+                        )}
                         <span className={`tp-status-badge tp-status-${mt.status}`}>
                           {mt.status === "done" ? <Check size={12} /> : mt.status === "error" ? <X size={12} /> : <CircleSlash size={12} />}
                         </span>
                       </div>
-                      <div className="tp-task-path" title={taskPathDesc(mt)}>{taskPathDesc(mt)}</div>
+                      <div title={taskPathDesc(mt)}><TaskPath t={mt} /></div>
                       <div className="tp-task-row2">
                         <span className="tp-progress-text">{mt.status === "error" ? mt.error || "Transfer failed" : mt.status === "cancelled" ? "Cancelled" : mt.total > 0 ? `${fmt(mt.written)}/${fmt(mt.total)}` : "Completed"}</span>
                       </div>

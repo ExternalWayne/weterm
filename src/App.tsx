@@ -76,6 +76,10 @@ function parseHostKey(hostKey: string): { username: string; host: string; port: 
   return { username, host: rest.slice(0, colon), port };
 }
 
+// Scratch slot for the currently highlighted drop-target row during a
+// pointer drag; class-list mutations stay outside React's render flow.
+const dropRowState: { last: HTMLElement | null } = { last: null };
+
 export default function App() {
   const [sessions, setSessions] = useState<Map<string, SessionConfig>>(new Map());
   const [activeId, setActiveId] = useState<string | null>(null);
@@ -1519,8 +1523,9 @@ export default function App() {
     }
   }, [activeId, addTransfer, logActivity]);
 
-  const handleBatchDownload = useCallback(async (items: FileEntry[]) => {
-    if (localDir) await startDownloadsTo(items, localDir);
+  const handleBatchDownload = useCallback(async (items: FileEntry[], dest?: string) => {
+    const target = dest ?? localDir;
+    if (target) await startDownloadsTo(items, target);
   }, [localDir, startDownloadsTo]);
 
   /// Start an AppKit NSFilePromiseProvider drag on macOS. Finder supplies the
@@ -1565,9 +1570,10 @@ export default function App() {
     }
   }, []);
 
-  const handleBatchUpload = useCallback(async (items: FileEntry[]) => {
+  const handleBatchUpload = useCallback(async (items: FileEntry[], dest?: string) => {
     if (!activeId) return;
-    const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: activeId, path: remotePath })
+    const targetDir = dest ?? remotePath;
+    const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: activeId, path: targetDir })
       .then(r => new Set(r.map(f => f.name)))
       .catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
     if (!existingNames) return;
@@ -1575,7 +1581,7 @@ export default function App() {
     const pending: { tid: string; file: FileEntry; dst: string }[] = [];
     for (const f of items) {
       const tid = crypto.randomUUID();
-      const dst = remotePath + "/" + getSafeName(f.name, f.is_dir);
+      const dst = targetDir + "/" + getSafeName(f.name, f.is_dir);
       addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "upload", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst });
       logActivity("upload", `${f.path} → ${dst}`);
       pending.push({ tid, file: f, dst });
@@ -1661,10 +1667,11 @@ export default function App() {
   }, [activeId, bottomConn, remotePath, sessions, doCrossServerTransfer]);
 
   // Batch cross-server handlers (accept mixed files + dirs)
-  const handleTopCrossTransferBatch = useCallback(async (items: FileEntry[]) => {
+  const handleTopCrossTransferBatch = useCallback(async (items: FileEntry[], dest?: string) => {
     if (!activeId || bottomConn.type !== "remote") return;
     const targetName = sessions.get(bottomConn.sessionId)?.host || bottomConn.sessionId;
-    const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: bottomConn.sessionId, path: bottomRemotePath })
+    const targetPath = dest ?? bottomRemotePath;
+    const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: bottomConn.sessionId, path: targetPath })
       .then(r => new Set(r.map(f => f.name)))
       .catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
     if (!existingNames) return;
@@ -1674,11 +1681,11 @@ export default function App() {
       const safeName = getSafeName(f.name, f.is_dir);
       const tid = crypto.randomUUID();
       addTransfer({
-        id: tid, name: `${f.path} → ${bottomRemotePath}/${safeName} (via ${targetName})`,
+        id: tid, name: `${f.path} → ${targetPath}/${safeName} (via ${targetName})`,
         direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
-        srcPath: f.path, dstPath: bottomRemotePath + "/" + safeName, crossDir: "to-bottom", sessionId: activeId,
+        srcPath: f.path, dstPath: targetPath + "/" + safeName, crossDir: "to-bottom", sessionId: activeId,
       });
-      logActivity("download", `${f.path} → ${bottomRemotePath}/${safeName} (via temp)`);
+      logActivity("download", `${f.path} → ${targetPath}/${safeName} (via temp)`);
       pending.push({ file: f, tid, safeName });
     }
     const h = await invoke<string>("get_home_dir").catch(() => null);
@@ -1689,9 +1696,9 @@ export default function App() {
       const tmpPath = joinLocalPath(tmpDir, p.tid + "-" + p.safeName);
       crossRef.current[p.tid] = {
         targetSessionId: bottomConn.sessionId, tmpPath,
-        remoteDest: bottomRemotePath + "/" + p.safeName,
+        remoteDest: targetPath + "/" + p.safeName,
         name: p.safeName,
-        crossName: `${p.file.path} → ${bottomRemotePath}/${p.safeName} (via ${targetName})`,
+        crossName: `${p.file.path} → ${targetPath}/${p.safeName} (via ${targetName})`,
         crossDir: "to-bottom" as const, isDir: p.file.is_dir,
       };
       if (p.file.is_dir) {
@@ -1712,10 +1719,11 @@ export default function App() {
     }
   }, [activeId, bottomConn, bottomRemotePath, sessions, addTransfer, logActivity]);
 
-  const handleBottomCrossTransferBatch = useCallback(async (items: FileEntry[]) => {
+  const handleBottomCrossTransferBatch = useCallback(async (items: FileEntry[], dest?: string) => {
     if (!activeId || bottomConn.type !== "remote") return;
     const targetName = sessions.get(activeId)?.host || activeId;
-    const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: activeId, path: remotePath })
+    const targetPath = dest ?? remotePath;
+    const existingNames = await invoke<FileEntry[]>("sftp_list_files", { id: activeId, path: targetPath })
       .then(r => new Set(r.map(f => f.name)))
       .catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
     if (!existingNames) return;
@@ -1725,11 +1733,11 @@ export default function App() {
       const safeName = getSafeName(f.name, f.is_dir);
       const tid = crypto.randomUUID();
       addTransfer({
-        id: tid, name: `${f.path} → ${remotePath}/${safeName} (via ${targetName})`,
+        id: tid, name: `${f.path} → ${targetPath}/${safeName} (via ${targetName})`,
         direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
-        srcPath: f.path, dstPath: remotePath + "/" + safeName, crossDir: "to-top" as const, sessionId: bottomConn.sessionId,
+        srcPath: f.path, dstPath: targetPath + "/" + safeName, crossDir: "to-top" as const, sessionId: bottomConn.sessionId,
       });
-      logActivity("download", `${f.path} → ${remotePath}/${safeName} (via temp)`);
+      logActivity("download", `${f.path} → ${targetPath}/${safeName} (via temp)`);
       pending.push({ file: f, tid, safeName });
     }
     const h = await invoke<string>("get_home_dir").catch(() => null);
@@ -1740,9 +1748,9 @@ export default function App() {
       const tmpPath = joinLocalPath(tmpDir, p.tid + "-" + p.safeName);
       crossRef.current[p.tid] = {
         targetSessionId: activeId, tmpPath,
-        remoteDest: remotePath + "/" + p.safeName,
+        remoteDest: targetPath + "/" + p.safeName,
         name: p.safeName,
-        crossName: `${p.file.path} → ${remotePath}/${p.safeName} (via ${targetName})`,
+        crossName: `${p.file.path} → ${targetPath}/${p.safeName} (via ${targetName})`,
         crossDir: "to-top" as const, isDir: p.file.is_dir,
       };
       if (p.file.is_dir) {
@@ -1867,9 +1875,20 @@ export default function App() {
 
   /// Shared internal drop handler used by both HTML5 drop events and the
   /// pointer-drag fallback that bypasses WKWebView's blocked drop events.
-  const handleInternalDroppedFiles = useCallback(async (targetPanel: "top" | "bottom", droppedFiles: any[]) => {
+  /// `dropRowPath` is the folder row under the cursor at drop time (if any);
+  /// dropping onto a folder targets that folder and navigates into it.
+  const handleInternalDroppedFiles = useCallback(async (targetPanel: "top" | "bottom", droppedFiles: any[], dropRowPath?: string | null) => {
     if (!droppedFiles.length) return;
     const items: FileEntry[] = droppedFiles.map(f => ({ ...f } as FileEntry));
+    // Ignore drops onto a row that is itself part of the dragged payload.
+    if (dropRowPath && items.some(f => f.path === dropRowPath)) dropRowPath = null;
+    // Resolve the effective destination directories (folder-aware).
+    const topDest = targetPanel === "top"
+      ? (dropRowPath ?? remotePath)
+      : (bottomConn.type === "remote" ? (dropRowPath ?? bottomRemotePath) : (dropRowPath ?? localDir));
+    const bottomDest = bottomConn.type === "remote"
+      ? (dropRowPath ?? bottomRemotePath)
+      : (dropRowPath ?? localDir);
     const toDownload: FileEntry[] = [];
     const toUpload: FileEntry[] = [];
     const crossTB: FileEntry[] = [];
@@ -1897,14 +1916,23 @@ export default function App() {
       }
     }
 
-    if (toUpload.length > 0) await handleBatchUpload(toUpload);
-    if (toDownload.length > 0) await handleBatchDownload(toDownload);
-    if (crossTB.length > 0) await handleTopCrossTransferBatch(crossTB);
-    if (crossBT.length > 0) await handleBottomCrossTransferBatch(crossBT);
+    if (toUpload.length > 0) await handleBatchUpload(toUpload, targetPanel === "top" ? topDest : bottomDest);
+    if (toDownload.length > 0) await handleBatchDownload(toDownload, bottomDest);
+    if (crossTB.length > 0) await handleTopCrossTransferBatch(crossTB, bottomDest);
+    if (crossBT.length > 0) await handleBottomCrossTransferBatch(crossBT, topDest);
+
+    // Dropping onto a folder row navigates into it so the user sees the result.
+    if (dropRowPath) {
+      if (targetPanel === "top") {
+        handleNavigate(dropRowPath);
+      } else {
+        handleBottomNavigate(dropRowPath);
+      }
+    }
 
     (window as any).__weterm_pending_download = null;
     setRefreshKey(k => k + 1);
-  }, [activeId, bottomConn, handleBatchUpload, handleBatchDownload, handleTopCrossTransferBatch, handleBottomCrossTransferBatch]);
+  }, [activeId, bottomConn, remotePath, bottomRemotePath, localDir, handleNavigate, handleBottomNavigate, handleBatchUpload, handleBatchDownload, handleTopCrossTransferBatch, handleBottomCrossTransferBatch]);
 
   const handleDragOverZone = useCallback((zone: "top" | "bottom", e: React.DragEvent) => {
     e.preventDefault();
@@ -1987,6 +2015,7 @@ export default function App() {
       document.body.style.userSelect = "";
       document.body.style.webkitUserSelect = "";
       document.documentElement.classList.remove("drag-active");
+      if (dropRowState.last) { dropRowState.last.classList.remove("drop-target"); dropRowState.last = null; }
       setDragGhost(null);
       setDragOver(null);
     };
@@ -2006,6 +2035,18 @@ export default function App() {
         const el = document.elementFromPoint(e.clientX, e.clientY);
         const zone = el?.closest?.("[data-drop-zone]")?.getAttribute("data-drop-zone");
         setDragOver(zone === "top" || zone === "bottom" ? zone : null);
+        // Highlight the exact folder row under the cursor as the drop target.
+        const rowEl = el?.closest?.(".fb-row[data-row-path]") as HTMLElement | null;
+        const rowPath = rowEl?.getAttribute("data-row-path") ?? null;
+        if (rowEl) {
+          rowEl.classList.add("drop-target");
+          if (dropRowState.last && dropRowState.last !== rowEl) dropRowState.last.classList.remove("drop-target");
+          dropRowState.last = rowEl;
+        } else if (dropRowState.last) {
+          dropRowState.last.classList.remove("drop-target");
+          dropRowState.last = null;
+        }
+        c.dropRowPath = rowPath;
         const payload = (window as any).__weterm_drag as any[] | undefined;
         const first = payload?.[0];
         setDragGhost({
@@ -2051,7 +2092,7 @@ export default function App() {
               el2.dispatchEvent(new CustomEvent("weterm-pointer-drop", { detail: payload }));
             }
           } else {
-            handleInternalDroppedFiles(zone, payload);
+            handleInternalDroppedFiles(zone, payload, c.dropRowPath);
           }
         }
       }
