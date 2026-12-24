@@ -378,15 +378,21 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
       onNavigate(idx === 0 ? "/" : clean.slice(0, idx));
       return;
     }
-    // Remove trailing slashes (remote paths are POSIX)
-    const clean = currentPath.replace(/\/+$/, "") || "/";
+    // Remote paths are usually POSIX, but a Windows SSH server's SFTP may
+    // report "C:\Users\me" style paths. Handle both separators.
+    const clean = currentPath.replace(/[\\/]+$/, "") || "/";
     // At root: nowhere to go
-    if (clean === "/" || clean === "~") return;
-    // Find parent via last slash
-    const lastSlash = clean.lastIndexOf("/");
+    if (clean === "/" || clean === "~" || /^[A-Za-z]:[\\/]?$/.test(clean)) return;
+    // Find parent via last separator of either style
+    const lastSlash = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
     if (lastSlash < 0) {
-      // No slash in path (shouldn't happen for absolute paths, but be safe)
+      // No separator in path (shouldn't happen for absolute paths, but be safe)
       onNavigate("/");
+      return;
+    }
+    // "C:\Users" (or "C:/Users") → drive root "C:\" / "C:/"
+    if (/^[A-Za-z]:/.test(clean) && lastSlash <= 2) {
+      onNavigate(clean.slice(0, 3));
       return;
     }
     if (lastSlash === 0) {

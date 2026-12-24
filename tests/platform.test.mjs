@@ -55,9 +55,17 @@ test('parent row visibility matches local root rules', () => {
   assert.ok(!hasParentRow('/', true));
   assert.ok(!hasParentRow('~', true));
   assert.ok(!hasParentRow('C:\\', true));
+  // Remote Windows-style drive roots hide the parent row too
+  assert.ok(!hasParentRow('C:\\', false));
+  assert.ok(!hasParentRow('C:/', false));
+  assert.ok(!hasParentRow('C:', false));
+  assert.ok(hasParentRow('C:\\Users', false));
+  assert.ok(hasParentRow('/home', false));
   // logic.ts helper agrees with platform.ts
   assert.equal(logicHasParentRow('C:\\a', true), true);
   assert.equal(logicHasParentRow('C:\\', true), false);
+  assert.equal(logicHasParentRow('C:\\', false), false);
+  assert.equal(logicHasParentRow('C:\\Users', false), true);
 });
 
 test('split local path yields parent and name, rejecting roots', () => {

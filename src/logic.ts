@@ -69,7 +69,11 @@ export function validateFileName(name: string): string | null {
 
 /** True when a file browser at `path` should show the ".." parent row. */
 export function hasParentRow(path: string, isLocal: boolean): boolean {
-  if (!isLocal) return path !== "/";
+  if (!isLocal) {
+    // Remote paths are POSIX on Unix servers, but a Windows SSH server's
+    // SFTP may report "C:\" drive roots — hide the parent row there too.
+    return path !== "/" && !/^[A-Za-z]:[\\/]?$/.test(path.trim());
+  }
   if (path === "/" || path === "~") return false;
   if (/^[A-Za-z]:[\\/]?$/.test(path.trim())) return false; // drive root
   return true;
