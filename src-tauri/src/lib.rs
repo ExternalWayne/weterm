@@ -862,6 +862,13 @@ async fn start_windows_drag_out(
         if failure.is_some() {
             break;
         }
+        // Same guard the macOS file-promise path uses: reject empty names,
+        // path separators and control characters before joining them onto
+        // the staging directory.
+        if let Err(error) = file_ops::validate_name(&file.name) {
+            failure = Some(format!("{}: {error}", file.name));
+            break;
+        }
         let token = ensure_cancel_token(&state.cancel_tokens, &file.transfer_id)?;
         state
             .transfer_sessions

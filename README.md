@@ -1,15 +1,15 @@
 > 1.1.0: [Audit and limitations](AUDIT-1.1.0.md) | [Regression tests](tests/README.md) | [Release notes](releases/NOTES-1.1.0.md)
 > Releases: [Apple Silicon DMG](releases/Weterm_1.1.0_aarch64.dmg) · [Intel DMG](releases/Weterm_1.1.0_x86_64.dmg) · [SHA-256](releases/SHA256SUMS-1.1.0.txt). Ad-hoc signed; not notarized. No universal DMG in this release.
 
-# Weterm — macOS SSH/SFTP Client
+# Weterm — SSH/SFTP Client for macOS & Windows
 
 <p align="center">
   <img src="public/weterm-blink.gif" width="64" />
 </p>
 
 <p align="center">
-  <strong>Weterm — macOS 平台现代化 SSH/SFTP 客户端</strong><br/>
-  <strong>Weterm — A Modern SSH/SFTP Client for macOS</strong>
+  <strong>Weterm — macOS / Windows 平台现代化 SSH/SFTP 客户端</strong><br/>
+  <strong>Weterm — A Modern SSH/SFTP Client for macOS &amp; Windows</strong>
 </p>
 
 <p align="center">
@@ -102,8 +102,8 @@ Weterm is a MobaXterm-inspired macOS SSH/SFTP client built with Tauri v2, blendi
 * SSH Agent 认证 / SSH Agent authentication
 
 **密码存储 / Password Storage:**
-* 密码安全存储在 macOS 钥匙串中 / Passwords are securely stored in macOS Keychain
-* 通过 `/usr/bin/security` CLI 写入 `com.weterm.ssh.v2` 条目，ACL 稳定不随应用升级变化 / Written via the `/usr/bin/security` CLI into `com.weterm.ssh.v2` items with a stable ACL that survives app upgrades
+* macOS：密码安全存储在钥匙串，经 `/usr/bin/security` CLI 写入 `com.weterm.ssh.v2` 条目，ACL 稳定不随应用升级变化 / macOS: passwords are stored in Keychain via the `/usr/bin/security` CLI into `com.weterm.ssh.v2` items with a stable ACL that survives app upgrades
+* Windows：密码安全存储在凭据管理器（Credential Manager，CredWriteW/CredReadW），按机器持久化，升级后保留 / Windows: passwords are stored in Windows Credential Manager (CredWriteW/CredReadW), persisted per machine and preserved across upgrades
 
 **首次连接服务器身份确认 / Server Identity Verification:**
 * 首次连接时在认证前弹出 **Verify Server Identity** 窗口，展示主机、密钥类型与 SHA-256 指纹 / On first connect a **Verify Server Identity** dialog shows host, key type and SHA-256 fingerprint **before** any credentials are sent
@@ -262,23 +262,24 @@ Drag-and-drop is one of Weterm's core features, supporting file transfers in mul
 - 自动执行两阶段传输：先下载到临时目录，再上传到目标服务器 / Automatically performs two-phase transfer: downloads to temp directory, then uploads to target server
 - 完成后自动清理临时文件 / Auto-cleans temporary files after completion
 
-### 场景 4：从 Finder 拖入 Weterm / Scenario 4: Finder → Weterm
+### 场景 4：从 Finder/资源管理器拖入 Weterm / Scenario 4: Finder/Explorer → Weterm
 
-**操作：** 从 macOS Finder 将文件/文件夹拖入 Weterm 面板
-**Action:** Drag files/folders from macOS Finder into a Weterm panel
+**操作：** 从 macOS Finder 或 Windows 资源管理器将文件/文件夹拖入 Weterm 面板
+**Action:** Drag files/folders from macOS Finder or Windows Explorer into a Weterm panel
 
 **行为 / Behavior:**
 - 拖入远程面板 → 自动上传 / Drop on remote panel → auto-upload
 - 拖入本地面板 → 自动显示文件 / Drop on local panel → auto-display files
-- 自动解析 `file://` URI 和 HTML5 File API / Auto-parses `file://` URIs and HTML5 File API
+- 自动解析 `file://` URI（含 `file:///C:/…` 盘符路径）和 HTML5 File API / Auto-parses `file://` URIs (including Windows `file:///C:/…` drive paths) and the HTML5 File API
 
-### 场景 5：从 Weterm 拖出到 Finder / Scenario 5: Weterm → Finder
+### 场景 5：从 Weterm 拖出到 Finder/资源管理器 / Scenario 5: Weterm → Finder/Explorer
 
-**操作：** 将文件从 Weterm 拖出到 macOS Finder
-**Action:** Drag files from Weterm out to macOS Finder
+**操作：** 将文件从 Weterm 拖出到 macOS Finder 或 Windows 资源管理器
+**Action:** Drag files from Weterm out to macOS Finder or Windows Explorer
 
 **行为 / Behavior:**
-- 采用 macOS 原生文件承诺（**NSFilePromiseProvider**），文件会**实际保存到拖放落点**，而非仅提供 URI / Uses macOS native file promises (**NSFilePromiseProvider**) — files are **actually saved to the drop location**, not just URI references
+- macOS：采用原生文件承诺（**NSFilePromiseProvider**），文件会**实际保存到拖放落点**，而非仅提供 URI / macOS: native file promises (**NSFilePromiseProvider**) — files are **actually saved to the drop location**, not just URI references
+- Windows：先将远程文件同步下载到暂存目录，再以 **OLE 拖放（CF_HDROP）** 交给资源管理器，拖放结束后自动清理暂存目录 / Windows: remote files are staged synchronously first, then handed to Explorer as a real **OLE CF_HDROP drag**; the staging folder is cleaned up afterwards
 - **本地与远程文件均支持**：远程文件先写入 `.weterm-*.part` 暂存文件，成功后原子提交（不覆盖已有文件） / **Both local and remote files**: remote files stream into a `.weterm-*.part` staging file, then commit atomically without overwriting
 - 支持递归整个文件夹与批量拖拽 / Supports recursive folders and batch drags
 - 同名冲突直接报错；失败或取消自动清理暂存文件 / Name conflicts error out; failed or cancelled drags clean up staging files
@@ -523,8 +524,8 @@ Click the Weterm icon in the top-left corner → **⚙ Settings** to open the Se
 | **前端 / Frontend** | React 19 + TypeScript + Vite | 现代化组件式 UI / Modern component-based UI |
 | **终端 / Terminal** | xterm.js v5 + FitAddon | 完整终端模拟 / Full terminal emulation |
 | **SSH 协议 / SSH Protocol** | libssh2 (via ssh2 crate) | SFTP 文件传输 / SFTP file transfers |
-| **密码存储 / Password Storage** | macOS Keychain | 通过 `/usr/bin/security` CLI 写入（ACL 稳定，不随构建变化）；旧 `username@host` 条目自动迁移 / Written via `/usr/bin/security` CLI (stable ACL across builds); legacy `username@host` items migrate automatically |
-| **文件对话框 / File Dialogs** | @tauri-apps/plugin-dialog | macOS 原生文件选择器 / Native macOS file picker |
+| **密码存储 / Password Storage** | macOS Keychain · Windows Credential Manager | macOS 经 `/usr/bin/security` CLI 写入（ACL 稳定，不随构建变化）；旧 `username@host` 条目自动迁移。Windows 经 CredWriteW/CredReadW 按机器持久化 / macOS via `/usr/bin/security` CLI (stable ACL across builds; legacy `username@host` items migrate automatically). Windows via CredWriteW/CredReadW, persisted per machine |
+| **文件对话框 / File Dialogs** | @tauri-apps/plugin-dialog | 系统原生文件选择器 / Native OS file picker |
 | **样式 / Styling** | CSS Custom Properties | 明暗双主题 / Light and dark themes |
 
 ### 项目结构 / Project Structure
@@ -564,9 +565,9 @@ Weterm/
 
 ### 字体版权 / Font Attribution
 
-Weterm 界面默认使用 macOS 系统字体；MiSans 作为可选界面字体随应用提供。MiSans 由小米设计开发，版权归小米所有，依据《MiSans 字体知识产权许可协议》使用；MiSans 为全球免费商用字体。详见 `public/fonts/MiSans-LICENSE.txt` 或官方页面 <https://hyperos.mi.com/font/zh/>。
+Weterm 界面默认使用各平台系统字体（macOS 为系统 UI 字体，Windows 为系统 UI 字体）；MiSans 作为可选界面字体随应用提供。MiSans 由小米设计开发，版权归小米所有，依据《MiSans 字体知识产权许可协议》使用；MiSans 为全球免费商用字体。详见 `public/fonts/MiSans-LICENSE.txt` 或官方页面 <https://hyperos.mi.com/font/zh/>。
 
-Weterm defaults to the macOS system UI font and includes MiSans as an optional UI font. MiSans is designed and developed by Xiaomi; copyright © Xiaomi. It is used under the MiSans Font Intellectual Property License and is free for global commercial use. See `public/fonts/MiSans-LICENSE.txt` or <https://hyperos.mi.com/font/zh/>.
+Weterm defaults to each platform's system UI font and includes MiSans as an optional UI font. MiSans is designed and developed by Xiaomi; copyright © Xiaomi. It is used under the MiSans Font Intellectual Property License and is free for global commercial use. See `public/fonts/MiSans-LICENSE.txt` or <https://hyperos.mi.com/font/zh/>.
 
 ---
 
@@ -576,7 +577,7 @@ Weterm defaults to the macOS system UI font and includes MiSans as an optional U
 
 * Node.js 20+ 和 npm / Node.js 20+ and npm
 * Rust 工具链 / Rust toolchain (rustup, cargo)
-* macOS 12+ (需要 Xcode Command Line Tools) / macOS 12+ (Xcode Command Line Tools required)
+* macOS 12+ (需要 Xcode Command Line Tools) 或 Windows 10/11 (需要 Visual Studio Build Tools + Windows SDK) / macOS 12+ (Xcode Command Line Tools required) or Windows 10/11 (Visual Studio Build Tools + Windows SDK required)
 
 ### 本地开发 / Local Development
 

@@ -27,7 +27,7 @@ import ToastHost from "./components/ToastHost";
 import { progressStore, type ProgressData } from "./progressStore";
 import { showToast } from "./toastStore";
 import { Modal, useLast } from "./ui/spring";
-import { connectionKey, uniqueFileName, shellQuote, parseTheme, COLOR_KEYS, normalizeHost } from "./logic";
+import { connectionKey, uniqueFileName, shellQuote, parseTheme, COLOR_KEYS, normalizeHost, validateLocalFileName } from "./logic";
 import {
   defaultMonoFontStack, isMacLike, joinLocalPath, localParentPath,
   pathBaseName, fileUriToPath, splitLocalPath,
@@ -101,6 +101,7 @@ export default function App() {
     title: string;
     label: string;
     initialValue: string;
+    validate?: (value: string) => string | null;
     onSubmit: (value: string) => Promise<void>;
   } | null>(null);
   const lastNamePrompt = useLast(namePrompt);
@@ -1419,6 +1420,7 @@ export default function App() {
       title: "Rename Local Item",
       label: "New name",
       initialValue: file.name,
+      validate: validateLocalFileName,
       onSubmit: async (newName) => {
         if (!newName || newName === file.name) return;
         const parent = localParentPath(file.path);
@@ -1447,6 +1449,7 @@ export default function App() {
       title: "New Local Folder",
       label: "Folder name",
       initialValue: "",
+      validate: validateLocalFileName,
       onSubmit: async (name) => {
         const path = joinLocalPath(localDir, name);
         await invoke("local_create_dir", { path });
@@ -2477,6 +2480,7 @@ export default function App() {
         title={lastNamePrompt?.title ?? ""}
         label={lastNamePrompt?.label ?? ""}
         initialValue={lastNamePrompt?.initialValue ?? ""}
+        validate={lastNamePrompt?.validate}
         onSubmit={lastNamePrompt?.onSubmit ?? (async () => {})}
         onClose={() => setNamePrompt(null)}
       />

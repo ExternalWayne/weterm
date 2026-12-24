@@ -8,6 +8,9 @@ interface Props {
   label: string;
   initialValue: string;
   confirmText?: string;
+  /// Overrides the default remote-name validation; local names need the
+  /// stricter Windows rules (no `\ / : * ? " < > |`, no trailing dots).
+  validate?: (value: string) => string | null;
   onSubmit: (value: string) => Promise<void> | void;
   onClose: () => void;
 }
@@ -18,6 +21,7 @@ export default function NamePromptModal({
   label,
   initialValue,
   confirmText = "OK",
+  validate,
   onSubmit,
   onClose,
 }: Props) {
@@ -45,7 +49,7 @@ export default function NamePromptModal({
   const submit = async () => {
     const v = value.trim();
     if (!v || busy) return;
-    const problem = validateFileName(v); if (problem) { setErr(problem); return; }
+    const problem = (validate ?? validateFileName)(v); if (problem) { setErr(problem); return; }
     setBusy(true);
     setErr("");
     try {

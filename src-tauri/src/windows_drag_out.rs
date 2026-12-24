@@ -226,7 +226,8 @@ unsafe fn build_hdrop(paths: &[PathBuf]) -> Result<HGLOBAL, String> {
 /// Run a blocking modal drag loop exposing `paths` as a shell file drop.
 /// Must be called on the main/UI thread. Returns when the user releases,
 /// cancels, or the drop target rejects the payload.
-pub fn run_file_drag(paths: &[PathBuf]) -> Result<(), String> {    let validated: Vec<PathBuf> = paths
+pub fn run_file_drag(paths: &[PathBuf]) -> Result<(), String> {
+    let validated: Vec<PathBuf> = paths
         .iter()
         .filter(|p| {
             Path::new(p)
