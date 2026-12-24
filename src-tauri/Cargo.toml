@@ -1,7 +1,7 @@
 [package]
 name = "weterm"
 version = "1.1.0"
-description = "A MobaXterm-like SSH/SFTP client for macOS"
+description = "A MobaXterm-like SSH/SFTP client for macOS and Windows"
 authors = ["Benz lau"]
 edition = "2021"
 
@@ -19,5 +19,41 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ssh2 = "0.9"
-openssl-sys = { version = "0.9", features = ["vendored"] }
 libc = "0.2"
+
+# Unix libssh2 needs OpenSSL; on Windows libssh2 uses the native WinCNG
+# backend, so no OpenSSL build (or runtime DLL) is required there.
+[target.'cfg(unix)'.dependencies]
+openssl-sys = { version = "0.9", features = ["vendored"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Security_Credentials",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Com",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_ProcessStatus",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+# OLE drag-out (DoDragDrop + CF_HDROP data object) for Windows file drags.
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Com_Urlmon",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_SystemServices",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+] }
+# Direct dependency so the #[implement] macro can reference `windows_core`.
+windows-core = "0.61"

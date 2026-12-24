@@ -3,7 +3,6 @@ use ssh2::{Channel, CheckResult, HashType, HostKeyType, KnownHostFileKind, Known
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
@@ -11,6 +10,20 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 static KNOWN_HOSTS_LOCK: Mutex<()> = Mutex::new(());
+
+/// POSIX mode bits for local files (None on Windows, where ACLs have no mode).
+fn local_file_mode(meta: &std::fs::Metadata) -> Option<u32> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        Some(meta.permissions().mode())
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = meta;
+        None
+    }
+}
 
 const CONNECT_TIMEOUT_SECS: u64 = 8;
 const SSH_TIMEOUT_MS: u32 = 15_000;
@@ -569,12 +582,7 @@ impl TransferManager {
             &mut reader,
             remote,
             cancel,
-            Some(
-                std::fs::metadata(local)
-                    .map_err(|e| e.to_string())?
-                    .permissions()
-                    .mode(),
-            ),
+            local_file_mode(&std::fs::metadata(local).map_err(|e| e.to_string())?),
             |n| progress.update(n, false),
         )?;
         progress.update(written, true);
@@ -598,6 +606,7 @@ impl TransferManager {
         Ok(written)
     }
 
+    #[cfg(target_os = "macos")]
     pub fn download_to_new_destination(
         sess: &SftpSession,
         remote: &str,
@@ -634,6 +643,7 @@ impl TransferManager {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn download_new_destination(
     sess: &SftpSession,
     remote: &str,
@@ -702,11 +712,13 @@ fn download_one(
     if cancel.load(Ordering::Relaxed) {
         return Err("Cancelled".into());
     }
+    #[cfg(unix)]
     if let Some(mode) = reader
         .stat()
         .map_err(|e| format!("Read remote file attributes: {e}"))?
         .perm
     {
+        use std::os::unix::fs::PermissionsExt;
         replacement
             .file
             .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
@@ -882,8 +894,29 @@ fn download_link(
     let parent = destination.parent().ok_or("No parent")?;
     local_transfer_directory(parent)?;
     let temp = parent.join(format!(".weterm-{}.part", super::file_ops::unique_suffix()));
-    std::os::unix::fs::symlink(&target, &temp)
-        .map_err(|e| format!("Create local link {}: {e}", destination.display()))?;
+    #[cfg(unix)]
+    let link_result = std::os::unix::fs::symlink(&target, &temp);
+    #[cfg(target_os = "windows")]
+    let link_result = {
+        // Windows requires a separate API for directory symlinks. Follow the
+        // remote link only to choose the link type; the link itself keeps the
+        // original target text. Broken links fall back to a file symlink.
+        let target_is_dir = sftp.stat(source).map(|attr| attr.is_dir()).unwrap_or(false);
+        let result = if target_is_dir {
+            std::os::windows::fs::symlink_dir(&target, &temp)
+        } else {
+            std::os::windows::fs::symlink_file(&target, &temp)
+        };
+        result.map_err(|e| {
+            format!(
+                "Create local link {} (Windows requires Developer Mode or an elevated account to create symlinks): {e}",
+                destination.display()
+            )
+        })
+    };
+    #[cfg(not(any(unix, target_os = "windows")))]
+    let link_result = Err("Creating local links is unsupported on this platform".to_string());
+    link_result.map_err(|e| format!("Create local link {}: {e}", destination.display()))?;
     let result = if cancel.load(Ordering::Relaxed) {
         Err("Cancelled".into())
     } else if let Ok(existing) = std::fs::symlink_metadata(destination) {
@@ -1402,12 +1435,7 @@ fn upload_tree(
                 &mut reader,
                 destination,
                 cancel,
-                Some(
-                    std::fs::metadata(&path)
-                        .map_err(|e| e.to_string())?
-                        .permissions()
-                        .mode(),
-                ),
+                local_file_mode(&std::fs::metadata(&path).map_err(|e| e.to_string())?),
                 |n| progress(written + n, total),
             )
             .map_err(|e| format!("Upload {} -> {destination}: {e}", path.display()))?;
@@ -1449,7 +1477,7 @@ mod tests {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod integration_tests {
     use super::*;
 

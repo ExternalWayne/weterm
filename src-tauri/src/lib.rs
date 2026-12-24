@@ -1,16 +1,23 @@
 mod file_ops;
 mod sftp_manager;
 mod ssh_manager;
+#[cfg(target_os = "windows")]
+mod windows_support;
+#[cfg(target_os = "windows")]
+mod windows_drag_out;
 
 use serde::{Deserialize, Serialize};
 use ssh_manager::{HostKeyProbe, HostKeyTrustManager, SftpSession, SshManager, TransferManager};
 use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_void, CStr, CString};
+#[cfg(target_os = "macos")]
 use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+#[cfg(target_os = "macos")]
+use std::time::Duration;
+use std::time::Instant;
 use tauri::async_runtime;
 use tauri::{AppHandle, Emitter, Manager, State};
 
@@ -93,7 +100,7 @@ struct AppState {
     cancel_tokens: Mutex<HashMap<String, Arc<AtomicBool>>>,
     transfer_sessions: Arc<Mutex<HashMap<String, String>>>,
     active_transfers: Arc<Mutex<usize>>, // max 2 concurrent (queued)
-    local_cpu_ticks: Mutex<Option<[u32; 4]>>, // previous local CPU ticks baseline
+    local_cpu_ticks: Mutex<Option<[u64; 4]>>, // previous local CPU ticks baseline
     remote_cpu_ticks: Mutex<HashMap<String, Vec<u64>>>, // per-session previous CPU ticks
     remote_network_prev: Mutex<HashMap<String, (u64, u64, Instant)>>, // per-session network deltas
 }
@@ -237,28 +244,39 @@ struct TransferItemData {
     session_id: String,
 }
 
-// ── macOS Keychain helpers ──
+// ── Credential storage ──
 //
-// Every Keychain operation goes through Apple's `/usr/bin/security` CLI. Items
-// created by the CLI trust the Apple-signed `security` tool, so their ACL keeps
-// working after Weterm is rebuilt or replaced. The old `security-framework`
-// path created items whose ACL was bound to Weterm's ad-hoc cdhash; every new
-// build then triggered a macOS Keychain password prompt (and a second prompt
-// for the SSH password after the read failed).
+// macOS: every Keychain operation goes through Apple's `/usr/bin/security`
+// CLI. Items created by the CLI trust the Apple-signed `security` tool, so
+// their ACL keeps working after Weterm is rebuilt or replaced. The old
+// `security-framework` path created items whose ACL was bound to Weterm's
+// ad-hoc cdhash; every new build then triggered a macOS Keychain password
+// prompt (and a second prompt for the SSH password after the read failed).
+//
+// Windows: credentials go to the Windows Credential Manager via
+// CredWriteW/CredReadW/CredDeleteW (advapi32). Generic credentials persist
+// per machine and across upgrades, mirroring the macOS v2 semantics.
 
+#[cfg(target_os = "macos")]
 const KEYCHAIN_CLI: &str = "/usr/bin/security";
+#[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "com.weterm.ssh";
+#[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE_V2: &str = "com.weterm.ssh.v2";
+#[cfg(target_os = "macos")]
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(15);
 
+#[cfg(any(target_os = "macos", test))]
 fn keychain_account(username: &str, host: &str, port: u16) -> String {
     format!("{}@[{}]:{}", username, host, port)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn legacy_keychain_account(username: &str, host: &str) -> String {
     format!("{}@{}", username, host)
 }
 
+#[cfg(any(target_os = "macos", test))]
 fn decode_keychain_password(mut bytes: Vec<u8>) -> Result<String, String> {
     // `security -w` terminates the password with a single newline. Strip only
     // that line ending so passwords containing spaces are preserved.
@@ -271,6 +289,7 @@ fn decode_keychain_password(mut bytes: Vec<u8>) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|e| e.to_string())
 }
 
+#[cfg(target_os = "macos")]
 fn run_security_command(args: &[&str]) -> Result<std::process::Output, String> {
     use std::process::{Command, Stdio};
     let mut child = Command::new(KEYCHAIN_CLI)
@@ -305,6 +324,7 @@ fn run_security_command(args: &[&str]) -> Result<std::process::Output, String> {
     }
 }
 
+#[cfg(target_os = "macos")]
 fn keychain_find(service: &str, account: &str) -> Result<Option<String>, String> {
     let out = run_security_command(&["find-generic-password", "-s", service, "-a", account, "-w"])?;
     if out.status.success() {
@@ -322,6 +342,7 @@ fn keychain_find(service: &str, account: &str) -> Result<Option<String>, String>
     })
 }
 
+#[cfg(target_os = "macos")]
 fn keychain_delete_item(service: &str, account: &str) -> Result<(), String> {
     let out = run_security_command(&["delete-generic-password", "-s", service, "-a", account])?;
     if out.status.success() {
@@ -339,6 +360,7 @@ fn keychain_delete_item(service: &str, account: &str) -> Result<(), String> {
     })
 }
 
+#[cfg(target_os = "macos")]
 fn saved_connections_for_keychain() -> Vec<SavedConnection> {
     connections_path()
         .ok()
@@ -347,6 +369,7 @@ fn saved_connections_for_keychain() -> Vec<SavedConnection> {
         .unwrap_or_default()
 }
 
+#[cfg(target_os = "macos")]
 fn save_to_keychain(username: &str, host: &str, port: u16, password: &str) -> Result<(), String> {
     let account = keychain_account(username, host, port);
     let out = run_security_command(&[
@@ -371,6 +394,7 @@ fn save_to_keychain(username: &str, host: &str, port: u16, password: &str) -> Re
     })
 }
 
+#[cfg(target_os = "macos")]
 fn get_from_keychain(username: &str, host: &str, port: u16) -> Result<String, String> {
     let account = keychain_account(username, host, port);
     if let Some(password) = keychain_find(KEYCHAIN_SERVICE_V2, &account)? {
@@ -396,6 +420,125 @@ fn get_from_keychain(username: &str, host: &str, port: u16) -> Result<String, St
     Err("Password not found in Keychain".into())
 }
 
+#[cfg(target_os = "windows")]
+mod windows_credentials {
+    use windows_sys::Win32::Foundation::ERROR_NOT_FOUND;
+    use windows_sys::Win32::Security::Credentials::{
+        CredDeleteW, CredFree, CredReadW, CredWriteW, CREDENTIALW, CRED_MAX_CREDENTIAL_BLOB_SIZE,
+        CRED_PERSIST_LOCAL_MACHINE, CRED_TYPE_GENERIC,
+    };
+
+    fn wide(value: &str) -> Vec<u16> {
+        value.encode_utf16().chain(std::iter::once(0)).collect()
+    }
+
+    fn credential_target(username: &str, host: &str, port: u16) -> String {
+        format!("Weterm (SSH)/{}@[{}]:{}", username, host, port)
+    }
+
+    fn last_error_message() -> String {
+        format!("Windows Credential Manager error {}", std::io::Error::last_os_error())
+    }
+
+    pub fn save(username: &str, host: &str, port: u16, password: &str) -> Result<(), String> {
+        let mut blob = password.as_bytes().to_vec();
+        if blob.len() > CRED_MAX_CREDENTIAL_BLOB_SIZE as usize {
+            return Err(format!(
+                "Password is too long for Windows Credential Manager ({} bytes, maximum {})",
+                blob.len(),
+                CRED_MAX_CREDENTIAL_BLOB_SIZE
+            ));
+        }
+        let mut target = wide(&credential_target(username, host, port));
+        let mut user = wide(username);
+        let credential = CREDENTIALW {
+            Flags: 0,
+            Type: CRED_TYPE_GENERIC,
+            TargetName: target.as_mut_ptr(),
+            Comment: std::ptr::null_mut(),
+            LastWritten: Default::default(),
+            CredentialBlobSize: blob.len() as u32,
+            CredentialBlob: if blob.is_empty() { std::ptr::null_mut() } else { blob.as_mut_ptr() },
+            Persist: CRED_PERSIST_LOCAL_MACHINE,
+            AttributeCount: 0,
+            Attributes: std::ptr::null_mut(),
+            TargetAlias: std::ptr::null_mut(),
+            UserName: user.as_mut_ptr(),
+        };
+        // CredWriteW creates or replaces the entry with the same target name.
+        // Do not delete the previous value first: a failed write must keep it.
+        let written = unsafe { CredWriteW(&credential, 0) };
+        if written == 0 {
+            return Err(last_error_message());
+        }
+        Ok(())
+    }
+
+    pub fn get(username: &str, host: &str, port: u16) -> Result<String, String> {
+        let target = wide(&credential_target(username, host, port));
+        let mut credential: *mut CREDENTIALW = std::ptr::null_mut();
+        let status = unsafe { CredReadW(target.as_ptr(), CRED_TYPE_GENERIC, 0, &mut credential) };
+        if status == 0 {
+            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if code == ERROR_NOT_FOUND as i32 {
+                return Err("Password not found in Windows Credential Manager".into());
+            }
+            return Err(last_error_message());
+        }
+        let result = unsafe {
+            if credential.is_null() {
+                Err("Windows Credential Manager returned no data".into())
+            } else {
+                let credential_ref = &*credential;
+                if credential_ref.CredentialBlobSize == 0 {
+                    Ok(String::new())
+                } else if credential_ref.CredentialBlob.is_null() {
+                    Err("Stored credential has no password data".into())
+                } else {
+                    let bytes = std::slice::from_raw_parts(
+                        credential_ref.CredentialBlob,
+                        credential_ref.CredentialBlobSize as usize,
+                    );
+                    String::from_utf8(bytes.to_vec())
+                        .map_err(|e| format!("Decode stored password: {e}"))
+                }
+            }
+        };
+        if !credential.is_null() {
+            unsafe { CredFree(credential as *const std::ffi::c_void) };
+        }
+        result
+    }
+
+    pub fn delete(username: &str, host: &str, port: u16) -> Result<(), String> {
+        let target = wide(&credential_target(username, host, port));
+        let status = unsafe { CredDeleteW(target.as_ptr(), CRED_TYPE_GENERIC, 0) };
+        if status == 0 {
+            let code = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if code != ERROR_NOT_FOUND as i32 {
+                return Err(last_error_message());
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(target_os = "windows")]
+fn save_to_keychain(username: &str, host: &str, port: u16, password: &str) -> Result<(), String> {
+    windows_credentials::save(username, host, port, password)
+}
+
+#[cfg(target_os = "windows")]
+fn get_from_keychain(username: &str, host: &str, port: u16) -> Result<String, String> {
+    windows_credentials::get(username, host, port)
+}
+
+#[cfg(target_os = "windows")]
+fn delete_from_keychain(username: &str, host: &str, port: u16) -> Result<(), String> {
+    windows_credentials::delete(username, host, port)
+}
+
+#[cfg(target_os = "macos")]
 fn delete_from_keychain(username: &str, host: &str, port: u16) -> Result<(), String> {
     let account = keychain_account(username, host, port);
     keychain_delete_item(KEYCHAIN_SERVICE_V2, &account)?;
@@ -413,13 +556,28 @@ fn delete_from_keychain(username: &str, host: &str, port: u16) -> Result<(), Str
     Ok(())
 }
 
+/// Canonical home directory. Windows prefers USERPROFILE because tools such
+/// as Git Bash may export a POSIX-style HOME; macOS keeps HOME first.
+fn home_dir() -> Option<String> {
+    #[cfg(target_os = "windows")]
+    {
+        std::env::var("USERPROFILE")
+            .ok()
+            .or_else(|| std::env::var("HOME").ok())
+    }
+    #[cfg(not(target_os = "windows"))]
+    {
+        std::env::var("HOME")
+            .ok()
+            .or_else(|| std::env::var("USERPROFILE").ok())
+    }
+}
+
 fn data_dir() -> Result<std::path::PathBuf, String> {
     if let Ok(path) = std::env::var("WETERM_DATA_DIR") {
         return Ok(path.into());
     }
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .map_err(|_| "No HOME")?;
+    let home = home_dir().ok_or("No HOME")?;
     Ok(std::path::Path::new(&home).join(".weterm"))
 }
 
@@ -551,6 +709,7 @@ async fn sf_symbol_png(app: AppHandle, symbol_name: String, point_size: u32) -> 
     }
 }
 
+#[cfg(target_os = "macos")]
 fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut output = String::with_capacity(input.len().div_ceil(3) * 4);
@@ -568,6 +727,7 @@ fn encode_base64(input: &[u8]) -> String {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
 struct NativePromiseRequest {
     remote_path: String,
     name: String,
@@ -657,6 +817,121 @@ async fn start_native_file_promise_drag(
         }
         Ok(())
     }
+}
+
+/// Windows drag-out: synchronously stage the requested remote files into a
+/// temp directory, run the blocking OLE drag loop (DoDragDrop) on the main
+/// thread, then remove the staging directory. Everything happens inside this
+/// command so the frontend cannot start the drag before downloads finish.
+/// Progress for each staged file is emitted as regular transfer-progress /
+/// transfer-complete events so the task panel stays live.
+#[cfg(target_os = "windows")]
+#[tauri::command]
+async fn start_windows_drag_out(
+    state: State<'_, Arc<AppState>>,
+    app: AppHandle,
+    session_id: String,
+    files: Vec<NativePromiseRequest>,
+) -> Result<(), String> {
+    use file_ops::unique_suffix;
+
+    if files.is_empty() {
+        return Err("No files were selected for the drag".into());
+    }
+    if files.len() > 128 {
+        return Err("Too many files for a single drag operation".into());
+    }
+    let window = app
+        .get_webview_window("main")
+        .ok_or_else(|| "Main window is not available".to_string())?;
+
+    let sess = {
+        let mgr = state.transfers.lock().map_err(|e| e.to_string())?;
+        mgr.get(&session_id)?
+    };
+    let home = home_dir().unwrap_or_else(|| "C:\\Users\\Public".into());
+    let stage_dir = std::path::Path::new(&home)
+        .join(".weterm")
+        .join("cache")
+        .join(format!("drag-{}", unique_suffix()));
+    std::fs::create_dir_all(&stage_dir).map_err(|e| format!("Create staging folder: {e}"))?;
+
+    let mut staged_paths: Vec<std::path::PathBuf> = Vec::new();
+    let mut failure: Option<String> = None;
+    for file in &files {
+        if failure.is_some() {
+            break;
+        }
+        let token = ensure_cancel_token(&state.cancel_tokens, &file.transfer_id)?;
+        state
+            .transfer_sessions
+            .lock()
+            .map_err(|e| e.to_string())?
+            .insert(file.transfer_id.clone(), session_id.clone());
+        let destination = stage_dir.join(&file.name);
+        let result = async_runtime::spawn_blocking({
+            let sess = Arc::clone(&sess);
+            let app = app.clone();
+            let token = Arc::clone(&token);
+            let remote = file.remote_path.clone();
+            let destination = destination.clone();
+            let transfer_id = file.transfer_id.clone();
+            let is_dir = file.is_dir;
+            move || {
+                if is_dir {
+                    TransferManager::download_dir(&sess, &remote, &destination.to_string_lossy(), &transfer_id, &app, &token)
+                } else {
+                    TransferManager::download(&sess, &remote, &destination.to_string_lossy(), &transfer_id, &app, &token)
+                }
+            }
+        })
+        .await
+        .map_err(|e| e.to_string())
+        .and_then(|inner| inner);
+        let _ = app.emit(
+            "transfer-complete",
+            serde_json::json!({
+                "id": file.transfer_id,
+                "success": result.is_ok(),
+                "error": result.as_ref().err().cloned().unwrap_or_default(),
+            }),
+        );
+        if let Ok(mut tokens) = state.cancel_tokens.lock() {
+            tokens.remove(&file.transfer_id);
+        }
+        if let Ok(mut sessions) = state.transfer_sessions.lock() {
+            sessions.remove(&file.transfer_id);
+        }
+        match result {
+            Ok(_) => staged_paths.push(destination),
+            Err(error) => failure = Some(error),
+        }
+    }
+
+    if let Some(error) = failure {
+        file_ops::remove_local_item(&stage_dir);
+        return Err(error);
+    }
+
+    // Run the modal drag loop on the main thread; DoDragDrop blocks until the
+    // user drops or cancels. No timeout: a long drag is a valid interaction.
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<Result<(), String>>(1);
+    let drag_paths = staged_paths.clone();
+    app.run_on_main_thread(move || {
+        let _ = sender.send(windows_drag_out::run_file_drag(&drag_paths));
+    })
+    .map_err(|e| format!("Could not start the drag on the main thread: {e}"))?;
+    let drag_result = async_runtime::spawn_blocking(move || {
+        receiver
+            .recv()
+            .map_err(|e| format!("Drag loop ended unexpectedly: {e}"))?
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    let _ = window; // window validated above; drag uses the thread's message loop
+
+    file_ops::remove_local_item(&stage_dir);
+    drag_result
 }
 
 // ── Terminal commands (connections lock) ──
@@ -901,18 +1176,17 @@ async fn sftp_list_files(
 
 /// Expand ~ and ~/ in paths. Returns the resolved path with HOME substituted.
 fn resolve_tilde(path: &str) -> String {
-    if path.starts_with("~/") {
-        let home = std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| ".".into());
-        home + &path[1..]
-    } else if path == "~" {
-        std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .unwrap_or_else(|_| ".".into())
-    } else {
-        path.to_string()
+    if path == "~" {
+        return home_dir().unwrap_or_else(|| ".".into());
     }
+    if let Some(rest) = path.strip_prefix("~/").or_else(|| path.strip_prefix("~\\")) {
+        let mut expanded = std::path::PathBuf::from(home_dir().unwrap_or_else(|| ".".into()));
+        for component in rest.split(['/', '\\']).filter(|part| !part.is_empty()) {
+            expanded.push(component);
+        }
+        return expanded.to_string_lossy().into_owned();
+    }
+    path.to_string()
 }
 
 /// Expand ~ in local paths and ensure parent directories exist.
@@ -1251,7 +1525,8 @@ async fn cancel_transfer(
 }
 
 /// macOS CPU ticks come from Mach host_statistics; kern.cp_times is a BSD-only sysctl.
-fn get_cpu_percent(previous: &mut Option<[u32; 4]>) -> f64 {
+#[cfg(target_os = "macos")]
+fn get_cpu_percent(previous: &mut Option<[u64; 4]>) -> f64 {
     unsafe extern "C" {
         fn mach_port_deallocate(
             task: libc::mach_port_t,
@@ -1276,13 +1551,13 @@ fn get_cpu_percent(previous: &mut Option<[u32; 4]>) -> f64 {
     if result != 0 {
         return 0.0;
     }
+    let current = info.cpu_ticks.map(u64::from);
     let percent = (*previous)
         .map(|old| {
-            let delta: Vec<u64> = info
-                .cpu_ticks
+            let delta: Vec<u64> = current
                 .iter()
                 .zip(old)
-                .map(|(new, old)| new.wrapping_sub(old) as u64)
+                .map(|(new, old)| new.wrapping_sub(old))
                 .collect();
             let total: u64 = delta.iter().sum();
             if total == 0 {
@@ -1292,8 +1567,52 @@ fn get_cpu_percent(previous: &mut Option<[u32; 4]>) -> f64 {
             }
         })
         .unwrap_or(0.0);
-    *previous = Some(info.cpu_ticks);
+    *previous = Some(current);
     percent
+}
+
+#[cfg(target_os = "windows")]
+fn get_cpu_percent(previous: &mut Option<[u64; 4]>) -> f64 {
+    windows_support::cpu_percent(previous)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn get_cpu_percent(previous: &mut Option<[u64; 4]>) -> f64 {
+    let _ = previous;
+    0.0
+}
+
+/// Local physical memory `(used_gb, total_gb)`.
+#[cfg(target_os = "macos")]
+fn local_memory_gb() -> Option<(f64, f64)> {
+    let used = Command::new("sh")
+        .arg("-c")
+        .arg("vm_stat 2>/dev/null | awk 'NR==1 {gsub(/[^0-9]/,\"\",$8); p=$8} /Pages active/ {a=int($NF)} /Pages wired down/ {w=int($NF)} END {printf \"%.1f\", (a+w)*p/1073741824}'")
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok())?;
+    let total = Command::new("sysctl")
+        .args(["-n", "hw.memsize"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().ok())
+        .map(|bytes| bytes / 1073741824.0)?;
+    Some((used, total))
+}
+
+#[cfg(target_os = "windows")]
+fn local_memory_gb() -> Option<(f64, f64)> {
+    let (used, total) = windows_support::memory_gb();
+    if total > 0.0 {
+        Some((used, total))
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn local_memory_gb() -> Option<(f64, f64)> {
+    None
 }
 
 #[tauri::command]
@@ -1304,25 +1623,19 @@ async fn get_system_info(state: State<'_, Arc<AppState>>) -> Result<String, Stri
             let mut previous = state.local_cpu_ticks.lock().map_err(|e| e.to_string())?;
             format!("{:.1}", get_cpu_percent(&mut previous))
         };
-        let mem = Command::new("sh")
-            .arg("-c")
-            .arg("vm_stat 2>/dev/null | awk 'NR==1 {gsub(/[^0-9]/,\"\",$8); p=$8} /Pages active/ {a=int($NF)} /Pages wired down/ {w=int($NF)} END {printf \"%.1f\", (a+w)*p/1073741824}'")
-            .output().ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .unwrap_or_else(|| "--".to_string());
-        let total_mem = Command::new("sysctl")
-            .args(["-n", "hw.memsize"])
-            .output().ok()
-            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-            .and_then(|s| s.parse::<f64>().ok().map(|b| format!("{:.1}", b / 1073741824.0)))
-            .unwrap_or_else(|| "--".to_string());
+        let (mem, total_mem) = match local_memory_gb() {
+            Some((used, total)) => (format!("{:.1}", used), format!("{:.1}", total)),
+            None => ("--".to_string(), "--".to_string()),
+        };
         Ok(format!("{}|{}|{}", cpu, mem, total_mem))
     })
     .await
     .map_err(|e| e.to_string())?
 }
 
-/// Read network interface byte counters for all en* interfaces (macOS).
+/// Read network interface byte counters (macOS: en* interfaces, Windows:
+/// up non-loopback/non-tunnel interfaces).
+#[cfg(target_os = "macos")]
 fn get_local_network_bytes() -> (u64, u64) {
     let out = Command::new("sh")
         .arg("-c")
@@ -1334,6 +1647,16 @@ fn get_local_network_bytes() -> (u64, u64) {
     let rx: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     let tx: u64 = parts.next().and_then(|s| s.parse().ok()).unwrap_or(0);
     (rx, tx)
+}
+
+#[cfg(target_os = "windows")]
+fn get_local_network_bytes() -> (u64, u64) {
+    windows_support::network_bytes()
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn get_local_network_bytes() -> (u64, u64) {
+    (0, 0)
 }
 
 fn parse_ps_output(raw: &str) -> Vec<ProcessInfo> {
@@ -1367,26 +1690,36 @@ fn parse_ps_output(raw: &str) -> Vec<ProcessInfo> {
     procs
 }
 
+#[cfg(target_os = "macos")]
+fn local_top_processes() -> Vec<ProcessInfo> {
+    let ps_raw = Command::new("sh")
+        .arg("-c")
+        .arg("ps -Ao pid,pcpu,pmem,comm -r 2>/dev/null | head -11 | tail -10")
+        .output()
+        .ok()
+        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+        .unwrap_or_default();
+    parse_ps_output(&ps_raw)
+}
+
+#[cfg(target_os = "windows")]
+fn local_top_processes() -> Vec<ProcessInfo> {
+    windows_support::top_processes(10)
+}
+
+#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+fn local_top_processes() -> Vec<ProcessInfo> {
+    Vec::new()
+}
+
 fn collect_local_monitor_data(
-    prev_cpu: &mut Option<[u32; 4]>,
+    prev_cpu: &mut Option<[u64; 4]>,
     prev_rx: &mut u64,
     prev_tx: &mut u64,
     prev_time: &mut Instant,
 ) -> MonitorData {
     let cpu = get_cpu_percent(prev_cpu);
-    let mem_used = Command::new("sh")
-        .arg("-c")
-        .arg("vm_stat 2>/dev/null | awk 'NR==1 {gsub(/[^0-9]/,\"\",$8); p=$8} /Pages active/ {a=int($NF)} /Pages wired down/ {w=int($NF)} END {printf \"%.1f\", (a+w)*p/1073741824}'")
-        .output().ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<f64>().unwrap_or(0.0))
-        .unwrap_or(0.0);
-    let mem_total = Command::new("sysctl")
-        .args(["-n", "hw.memsize"])
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
-        .and_then(|s| s.parse::<f64>().ok().map(|b| b / 1073741824.0))
-        .unwrap_or(0.0);
+    let (mem_used, mem_total) = local_memory_gb().unwrap_or((0.0, 0.0));
 
     let (rx, tx) = get_local_network_bytes();
     let now = Instant::now();
@@ -1405,14 +1738,7 @@ fn collect_local_monitor_data(
     *prev_tx = tx;
     *prev_time = now;
 
-    let ps_raw = Command::new("sh")
-        .arg("-c")
-        .arg("ps -Ao pid,pcpu,pmem,comm -r 2>/dev/null | head -11 | tail -10")
-        .output()
-        .ok()
-        .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
-        .unwrap_or_default();
-    let procs = parse_ps_output(&ps_raw);
+    let procs = local_top_processes();
 
     MonitorData {
         cpu_percent: (cpu * 10.0).round() / 10.0,
@@ -1872,10 +2198,14 @@ fn default_ui_font_family() -> String {
 const LEGACY_UI_FONT_FAMILY: &str =
     "-apple-system, BlinkMacSystemFont, 'SF Pro Text', 'Helvetica Neue', sans-serif";
 fn default_terminal_font_family() -> String {
-    "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace".into()
+    if cfg!(target_os = "macos") {
+        "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace".into()
+    } else {
+        "'Cascadia Code', 'Consolas', 'Courier New', monospace".into()
+    }
 }
 fn default_notepad_font_family() -> String {
-    "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace".into()
+    default_terminal_font_family()
 }
 fn default_notepad_save_path() -> String {
     "~/.weterm/notepad".into()
@@ -1884,10 +2214,12 @@ fn default_status_style() -> String {
     "text".into()
 }
 fn default_activity_save_path() -> String {
-    let home = std::env::var("HOME")
-        .or_else(|_| std::env::var("USERPROFILE"))
-        .unwrap_or_else(|_| ".".into());
-    format!("{}/.weterm/activity", home)
+    let home = home_dir().unwrap_or_else(|| ".".into());
+    std::path::Path::new(&home)
+        .join(".weterm")
+        .join("activity")
+        .to_string_lossy()
+        .into_owned()
 }
 fn default_monitor_refresh_ms() -> u64 {
     5000
@@ -2175,8 +2507,27 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
                 .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
                 .map(|d| sftp_manager::fmt_time(d.as_secs()))
                 .unwrap_or_else(|| "--".into());
-            use std::os::unix::fs::MetadataExt;
-            let perm = sftp_manager::fmt_perm(m.mode());
+            #[cfg(unix)]
+            let (perm, owner, group) = {
+                use std::os::unix::fs::MetadataExt;
+                (
+                    sftp_manager::fmt_perm(m.mode()),
+                    m.uid().to_string(),
+                    m.gid().to_string(),
+                )
+            };
+            #[cfg(target_os = "windows")]
+            let (perm, owner, group) = {
+                let is_link = m.file_type().is_symlink();
+                let owner_group = if is_link { ("-".into(), "-".into()) } else { windows_support::owner_and_group(&e.path()) };
+                (
+                    windows_support::permission_string(&m, is_dir, is_link),
+                    owner_group.0,
+                    owner_group.1,
+                )
+            };
+            #[cfg(not(any(unix, target_os = "windows")))]
+            let (perm, owner, group) = ("----------".to_string(), "-".to_string(), "-".to_string());
             entries.push(LocalFileEntry {
                 name: e.file_name().to_string_lossy().into(),
                 path: e.path().to_string_lossy().into(),
@@ -2184,8 +2535,8 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
                 size: m.len(),
                 permissions: perm,
                 modified,
-                owner: m.uid().to_string(),
-                group: m.gid().to_string(),
+                owner,
+                group,
             });
         }
         entries.sort_by(|a, b| {
@@ -2207,10 +2558,34 @@ async fn local_list_files(path: String) -> Result<Vec<LocalFileEntry>, String> {
 
 #[tauri::command]
 async fn get_home_dir() -> Result<String, String> {
+    async_runtime::spawn_blocking(|| home_dir().ok_or_else(|| "No HOME".to_string()))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+/// Initial folder for the local file panel (Desktop, or the home directory
+/// when the OS has no known Desktop folder).
+#[tauri::command]
+async fn get_default_local_dir() -> Result<String, String> {
     async_runtime::spawn_blocking(|| {
-        std::env::var("HOME")
-            .or_else(|_| std::env::var("USERPROFILE"))
-            .map_err(|_| "No HOME".to_string())
+        #[cfg(target_os = "windows")]
+        if let Some(desktop) = windows_support::desktop_dir() {
+            if std::path::Path::new(&desktop).is_dir() {
+                return Ok(desktop);
+            }
+        }
+        let home = home_dir().ok_or_else(|| "No HOME".to_string())?;
+        #[cfg(target_os = "windows")]
+        {
+            return Ok(home);
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            Ok(std::path::Path::new(&home)
+                .join("Desktop")
+                .to_string_lossy()
+                .into_owned())
+        }
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2652,7 +3027,9 @@ mod native_file_promise_tests {
 pub fn run() {
     tauri::Builder::default()
         .menu(|app| {
-            use tauri::menu::{AboutMetadata, Menu, MenuItem, PredefinedMenuItem, Submenu};
+            use tauri::menu::Menu;
+            #[cfg(target_os = "macos")]
+            use tauri::menu::{AboutMetadata, MenuItem, PredefinedMenuItem, Submenu};
             let menu = Menu::default(app)?;
             // AppKit's predefined Quit invokes terminate: directly, bypassing Tauri's
             // cancellable ExitRequested event. Route this accelerator through close().
@@ -2718,6 +3095,8 @@ pub fn run() {
             ssh_confirm_host_key,
             sf_symbol_png,
             start_native_file_promise_drag,
+            #[cfg(target_os = "windows")]
+            start_windows_drag_out,
             ssh_connect,
             ssh_disconnect,
             ssh_execute,
@@ -2736,6 +3115,7 @@ pub fn run() {
             sftp_rename,
             local_list_files,
             get_home_dir,
+            get_default_local_dir,
             local_delete,
             local_create_dir,
             local_rename,

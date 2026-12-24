@@ -1,9 +1,13 @@
 import { useEffect, useState } from "react";
 import type { CSSProperties, ReactNode } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import { isMacLike } from "../platform";
 
 const symbolCache = new Map<string, string>();
 const symbolRequests = new Map<string, Promise<string>>();
+// SF Symbols render natively only on macOS; other platforms skip the IPC
+// round-trip (which would always fail) and show the Lucide fallback.
+const SF_SYMBOLS_SUPPORTED = isMacLike();
 
 interface Props {
   name: string;
@@ -18,6 +22,7 @@ export default function SFSymbol({ name, size = 16, fallback, className }: Props
   const [data, setData] = useState(symbolCache.get(cacheKey) ?? "");
 
   useEffect(() => {
+    if (!SF_SYMBOLS_SUPPORTED) return;
     let cancelled = false;
     if (symbolCache.has(cacheKey)) {
       setData(symbolCache.get(cacheKey)!);

@@ -5,6 +5,7 @@ import { ask } from "@tauri-apps/plugin-dialog";
 import { AlertTriangle, Check, ChevronDown, RotateCcw, X } from "lucide-react";
 import type { AppSettings } from "../types";
 import { showToast } from "../toastStore";
+import { isMacLike, defaultMonoFontStack } from "../platform";
 import { Modal } from "../ui/spring";
 
 interface Props {
@@ -45,6 +46,9 @@ const MONO_FONTS = [
 
 // All available fonts (same list for UI, terminal, and notepad)
 const ALL_FONTS = [...SANS_FONTS, ...MONO_FONTS];
+
+const PLATFORM_LABEL = isMacLike() ? "System (macOS)" : "System (Windows)";
+const DEFAULT_MONO = defaultMonoFontStack();
 
 // CSS variable → label mapping for custom color palette
 const COLOR_VARS: { key: string; label: string; group: string }[] = [
@@ -109,7 +113,7 @@ function FontSelector({ label, value, fonts, onChange }: {
     <div className="settings-row" style={{ flexDirection: "column", alignItems: "stretch", gap: 4, cursor: "default" }}>
       <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
         <span>{label}</span>
-        <button type="button" className="font-selector-trigger" onClick={() => setOpen(!open)} title="Choose font" aria-haspopup="listbox" aria-expanded={open} aria-label={`${label}: ${current === "system-ui" ? "System (macOS)" : current}`}>
+        <button type="button" className="font-selector-trigger" onClick={() => setOpen(!open)} title="Choose font" aria-haspopup="listbox" aria-expanded={open} aria-label={`${label}: ${current === "system-ui" ? PLATFORM_LABEL : current}`}>
           {current} <ChevronDown size={12} style={{ color: "var(--fg3)" }} />
         </button>
       </div>
@@ -118,7 +122,7 @@ function FontSelector({ label, value, fonts, onChange }: {
           {fonts.map(f => (
             <div key={f} className={`font-selector-item${f === current ? " selected" : ""}`}
               onClick={() => { onChange(f); setOpen(false); }}>
-              <span style={{ fontFamily: f, fontSize: 13 }}>{f === "system-ui" ? "System (macOS)" : f}</span>
+              <span style={{ fontFamily: f, fontSize: 13 }}>{f === "system-ui" ? PLATFORM_LABEL : f}</span>
               {f === current && <Check size={11} style={{ color: "var(--ac)" }} />}
             </div>
           ))}
@@ -351,14 +355,14 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
             <FontSelector label="Notepad Font" value={settings.notepadFontFamily || ALL_FONTS[0]} fonts={ALL_FONTS} onChange={f => set("notepadFontFamily", f)} />
             <div className="settings-row"><span>Notepad font size</span>
               <NumberSetting value={settings.notepadFontSize} min={8} max={24} step={1} onCommit={n => set("notepadFontSize", n)} /></div>
-            <button className="btn btn-sm" style={{ marginTop: 8 }} title="Restore the macOS system UI font and system monospaced fonts"
+            <button className="btn btn-sm" style={{ marginTop: 8 }} title="Restore the system UI font and system monospaced fonts"
               onClick={() => {
                 onUpdate({
                   ...settings,
                   fontFamily: "system-ui",
                   uiFontFamily: "system-ui",
-                  terminalFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
-                  notepadFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
+                  terminalFontFamily: DEFAULT_MONO,
+                  notepadFontFamily: DEFAULT_MONO,
                   uiFontSize: 13,
                   terminalFontSize: 13,
                   notepadFontSize: 11,

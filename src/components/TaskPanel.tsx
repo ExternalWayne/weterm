@@ -5,6 +5,7 @@ import {
 } from "lucide-react";
 import type { TransferItem } from "../App";
 import type { ActivityEntry } from "../types";
+import { pathBaseName } from "../platform";
 import { progressStore } from "../progressStore";
 
 interface Props {
@@ -37,8 +38,8 @@ function etaFmt(s: number): string {
 
 function taskFileName(t: TransferItem): string {
   const path = t.direction === "download" ? t.srcPath : t.dstPath;
-  if (path) return path.split("/").pop() || (t.name ?? "?");
-  return (t.name ?? "?").split("/").pop()?.split(" →")[0] || (t.name ?? "?");
+  if (path) return pathBaseName(path) || (t.name ?? "?");
+  return (t.name ?? "?").split(" →")[0] || (t.name ?? "?");
 }
 
 function taskPathDesc(t: TransferItem): string {

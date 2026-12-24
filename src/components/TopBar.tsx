@@ -1,6 +1,7 @@
 import { normalizeHost, parseQuickConnection, validateConnection } from "../logic";
 import { useState, useEffect } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { isMacLike } from "../platform";
 import { Copy, Folder, Info, Mail, Plus, Radio, RotateCw, Settings, X } from "lucide-react";
 import type { SessionConfig, SavedConnection } from "../types";
 import MultiExecPanel from "./MultiExecPanel";
@@ -260,7 +261,9 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
           <p style={{ color: "var(--fg3)", fontSize: "var(--fs-sm)", margin: "4px 0" }}>weterm@foxmail.com</p>
           <div className="about-font">
             <div className="about-font-title">Font Attribution</div>
-            <p>Default UI typography uses the macOS system font. MiSans is included as an optional user-selectable font.</p>
+            <p>{isMacLike()
+              ? "Default UI typography uses the macOS system font. MiSans is included as an optional user-selectable font."
+              : "Default UI typography uses the Windows system font. MiSans is included as an optional user-selectable font."}</p>
             <p>MiSans is designed and developed by Xiaomi; copyright © Xiaomi. It is used under the MiSans Font Intellectual Property License and is free for global commercial use.</p>
             <p className="about-font-link">https://hyperos.mi.com/font/zh/</p>
           </div>

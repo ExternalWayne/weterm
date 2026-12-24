@@ -73,7 +73,7 @@ export default function RecapPanel({ show, onClose }: Props) {
     const t = new Terminal({
       cursorBlink: false, scrollback: 5000,
       fontSize: 12,
-      fontFamily: "'JetBrains Mono', 'SF Mono', monospace",
+      fontFamily: "'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Consolas', monospace",
       theme: getTerminalTheme(),
       disableStdin: true,
     });

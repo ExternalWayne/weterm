@@ -28,6 +28,10 @@ import { progressStore, type ProgressData } from "./progressStore";
 import { showToast } from "./toastStore";
 import { Modal, useLast } from "./ui/spring";
 import { connectionKey, uniqueFileName, shellQuote, parseTheme, COLOR_KEYS, normalizeHost } from "./logic";
+import {
+  defaultMonoFontStack, isMacLike, joinLocalPath, localParentPath,
+  pathBaseName, fileUriToPath, splitLocalPath,
+} from "./platform";
 import "./App.css";
 
 const RecapPanel = lazy(() => import("./components/RecapPanel"));
@@ -82,7 +86,7 @@ export default function App() {
   const openEditor = useCallback(async (sessionId: string, path: string) => {
     if (editorDirtyRef.current && !await ask("Discard unsaved changes before opening another file?", { title: "Unsaved changes", kind: "warning" })) return;
     editorDirtyRef.current = false;
-    setEditor({ sessionId, path, name: path.split("/").pop() || path });
+    setEditor({ sessionId, path, name: pathBaseName(path) || path });
   }, []);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [dragOver, setDragOver] = useState<"top" | "bottom" | null>(null);
@@ -188,8 +192,8 @@ export default function App() {
     theme: "light",
     fontFamily: "system-ui",
     uiFontFamily: "system-ui",
-    terminalFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
-    notepadFontFamily: "'SF Mono', 'Menlo', 'Monaco', 'Courier New', monospace",
+    terminalFontFamily: defaultMonoFontStack(),
+    notepadFontFamily: defaultMonoFontStack(),
     terminalFontSize: 13, uiFontSize: 13, notepadFontSize: 11,
     showFileMeta: true,
     showFilePermissions: true, showFileOwner: true,
@@ -229,7 +233,12 @@ export default function App() {
   // ── Bottom panel (independent connection) ──
   type BottomConn = { type: "local" } | { type: "remote"; sessionId: string };
   const [bottomConn, setBottomConn] = useState<BottomConn>({ type: "local" });
-  const [bottomLocalPath, setBottomLocalPath] = useState("~/Desktop");
+  // Local (bottom panel) start folder: Desktop on macOS, the known Desktop
+  // folder (or home) on Windows — resolved by the backend once at startup.
+  const [bottomLocalPath, setBottomLocalPath] = useState<string | null>(null);
+  // Resolved value for consumers; "" hides the local panel content until the
+  // platform default folder arrives.
+  const localDir = bottomLocalPath ?? "";
   // Remote path for bottom panel (when connected to a server)
   const bottomRemotePath = bottomConn.type === "remote"
     ? (sessionStates[bottomConn.sessionId]?.remotePath ?? "/")
@@ -304,6 +313,9 @@ export default function App() {
     invoke<CustomCommand[]>("load_custom_commands").then(cmds => {
       customCommandsRef.current = cmds; setCustomCommands(cmds);
     }).catch(e => showToast(`Cannot load commands: ${e}`));
+    // Local panel start folder: backend picks the platform-appropriate
+    // Desktop folder (known-folder API on Windows, ~/Desktop on macOS).
+    invoke<string>("get_default_local_dir").then(setBottomLocalPath).catch(() => setBottomLocalPath(isMacLike() ? "~/Desktop" : null));
   }, []);
 
   // CSS variable keys that custom theme can override (must match SettingsModal COLOR_VARS)
@@ -538,7 +550,7 @@ export default function App() {
     }
   }, [activityEntries, saveActivityToHost, activeId]);
 
-  // Poll system info every 1 second (local Mac)
+  // Poll system info every 1 second (local machine)
   useEffect(() => {
     const poll = setInterval(async () => {
       try {
@@ -866,7 +878,7 @@ export default function App() {
       }
     } catch { /* no history yet */ }
 
-    // Save password to macOS Keychain (encrypted, not plaintext)
+    // Save password to the OS credential store (Keychain / Credential Manager)
     let hasKeychainSecret = false;
     if (config.authType !== "agent" && config.password) {
       try { await invoke("keychain_save", { username: config.username, host: config.host, port: config.port, password: config.password }); hasKeychainSecret = true; }
@@ -1250,10 +1262,10 @@ export default function App() {
 
   const handleContextDownload = useCallback(async (file: FileEntry) => {
     if (!activeId) return;
-    const resolvedName = await resolveConflict(false, null, bottomLocalPath, file.name);
+    const resolvedName = localDir ? await resolveConflict(false, null, localDir, file.name) : null;
     if (resolvedName === null) return;
     const tid = crypto.randomUUID();
-    const dst = bottomLocalPath + "/" + resolvedName;
+    const dst = joinLocalPath(localDir, resolvedName);
     addTransfer({ id: tid, name: `${file.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: file.path, dstPath: dst });
     logActivity("download", `${file.path} → ${dst}`);
     await new Promise(r => setTimeout(r, 0));
@@ -1266,15 +1278,15 @@ export default function App() {
         .then(() => setRefreshKey(k => k + 1))
         .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     }
-  }, [activeId, bottomLocalPath, addTransfer, logActivity, resolveConflict]);
+  }, [activeId, localDir, addTransfer, logActivity, resolveConflict]);
 
   // ── Bottom remote panel handlers (mirrors top panel, uses bottomConn.sessionId) ──
   const handleBottomContextDownload = useCallback(async (file: FileEntry) => {
     if (bottomConn.type !== "remote") return;
-    const resolvedName = await resolveConflict(false, null, bottomLocalPath, file.name);
+    const resolvedName = localDir ? await resolveConflict(false, null, localDir, file.name) : null;
     if (resolvedName === null) return;
     const tid = crypto.randomUUID();
-    const dst = bottomLocalPath + "/" + resolvedName;
+    const dst = joinLocalPath(localDir, resolvedName);
     addTransfer({ id: tid, name: `${file.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: file.path, dstPath: dst, sessionId: bottomConn.sessionId });
     logActivity("download", `${file.path} → ${dst}`);
     await new Promise(r => setTimeout(r, 0));
@@ -1287,11 +1299,11 @@ export default function App() {
         .then(() => setRefreshKey(k => k + 1))
         .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     }
-  }, [bottomConn, bottomLocalPath, addTransfer, logActivity, resolveConflict]);
+  }, [bottomConn, localDir, addTransfer, logActivity, resolveConflict]);
 
   const handleBottomBatchDownload = useCallback(async (items: FileEntry[]) => {
     if (bottomConn.type !== "remote") return;
-    const existingNames = await invoke<FileEntry[]>("local_list_files", { path: bottomLocalPath })
+    const existingNames = await invoke<FileEntry[]>("local_list_files", { path: localDir })
       .then(r => new Set(r.map(f => f.name)))
       .catch(e => { showToast(`Cannot read destination: ${e}`); return null; });
     if (!existingNames) return;
@@ -1299,7 +1311,7 @@ export default function App() {
     const pending: { tid: string; file: FileEntry; dst: string }[] = [];
     for (const f of items) {
       const tid = crypto.randomUUID();
-      const dst = bottomLocalPath + "/" + getSafeName(f.name, f.is_dir);
+      const dst = joinLocalPath(localDir, getSafeName(f.name, f.is_dir));
       addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst, sessionId: bottomConn.sessionId });
       logActivity("download", `${f.path} → ${dst}`);
       pending.push({ tid, file: f, dst });
@@ -1316,7 +1328,7 @@ export default function App() {
           .catch(error => setTransfers(prev => prev.map(t => t.id === p.tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
       }
     }
-  }, [bottomConn, bottomLocalPath, addTransfer, logActivity]);
+  }, [bottomConn, localDir, addTransfer, logActivity]);
 
   // ── Recap recording callbacks ──
   const handleRecordingData = useCallback((data: string, type: "output" | "input") => {
@@ -1394,8 +1406,8 @@ export default function App() {
       initialValue: file.name,
       onSubmit: async (newName) => {
         if (!newName || newName === file.name) return;
-        const parent = file.path.substring(0, file.path.lastIndexOf("/")) || "/";
-        const newPath = parent + "/" + newName;
+        const parent = localParentPath(file.path);
+        const newPath = joinLocalPath(parent, newName);
         await invoke("sftp_rename", { id: activeId, oldPath: file.path, newPath });
         setRefreshKey(k => k + 1);
       },
@@ -1409,8 +1421,8 @@ export default function App() {
       initialValue: file.name,
       onSubmit: async (newName) => {
         if (!newName || newName === file.name) return;
-        const parent = file.path.substring(0, file.path.lastIndexOf("/")) || "/";
-        const newPath = parent + "/" + newName;
+        const parent = localParentPath(file.path);
+        const newPath = joinLocalPath(parent, newName);
         await invoke("local_rename", { oldPath: file.path, newPath });
         setRefreshKey(k => k + 1);
       },
@@ -1423,7 +1435,7 @@ export default function App() {
       label: "Folder name",
       initialValue: "",
       onSubmit: async (name) => {
-        const path = (remotePath + "/" + name).replace(/\/+/g, "/");
+        const path = remotePath === "/" ? "/" + name : remotePath + "/" + name;
         await invoke("sftp_create_dir", { id: activeId, path });
         setRefreshKey(k => k + 1);
       },
@@ -1436,12 +1448,12 @@ export default function App() {
       label: "Folder name",
       initialValue: "",
       onSubmit: async (name) => {
-        const path = (bottomLocalPath + "/" + name).replace(/\/+/g, "/");
+        const path = joinLocalPath(localDir, name);
         await invoke("local_create_dir", { path });
         setRefreshKey(k => k + 1);
       },
     });
-  }, [bottomLocalPath]);
+  }, [localDir]);
 
   const handleBottomRemoteRename = useCallback((file: FileEntry) => {
     if (bottomConn.type !== "remote") return;
@@ -1451,8 +1463,8 @@ export default function App() {
       initialValue: file.name,
       onSubmit: async (newName) => {
         if (!newName || newName === file.name) return;
-        const parent = file.path.substring(0, file.path.lastIndexOf("/")) || "/";
-        const newPath = parent + "/" + newName;
+        const parent = localParentPath(file.path);
+        const newPath = joinLocalPath(parent, newName);
         await invoke("sftp_rename", { id: bottomConn.sessionId, oldPath: file.path, newPath });
         setRefreshKey(k => k + 1);
       },
@@ -1466,7 +1478,7 @@ export default function App() {
       label: "Folder name",
       initialValue: "",
       onSubmit: async (name) => {
-        const path = (bottomRemotePath + "/" + name).replace(/\/+/g, "/");
+        const path = bottomRemotePath === "/" ? "/" + name : bottomRemotePath + "/" + name;
         await invoke("sftp_create_dir", { id: bottomConn.sessionId, path });
         setRefreshKey(k => k + 1);
       },
@@ -1485,7 +1497,7 @@ export default function App() {
     const pending: { tid: string; file: FileEntry; dst: string }[] = [];
     for (const f of items) {
       const tid = crypto.randomUUID();
-      const dst = localDir + "/" + getSafeName(f.name, f.is_dir);
+      const dst = joinLocalPath(localDir, getSafeName(f.name, f.is_dir));
       addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst });
       logActivity("download", `${f.path} → ${dst}`);
       pending.push({ tid, file: f, dst });
@@ -1505,17 +1517,36 @@ export default function App() {
   }, [activeId, addTransfer, logActivity]);
 
   const handleBatchDownload = useCallback(async (items: FileEntry[]) => {
-    await startDownloadsTo(items, bottomLocalPath);
-  }, [bottomLocalPath, startDownloadsTo]);
+    if (localDir) await startDownloadsTo(items, localDir);
+  }, [localDir, startDownloadsTo]);
 
-  /// Start an AppKit NSFilePromiseProvider drag. Finder supplies the actual
-  /// destination URL when the user drops into any folder; no Desktop guess or
-  /// directory chooser is involved.
+  /// Start an AppKit NSFilePromiseProvider drag on macOS. Finder supplies the
+  /// actual destination URL when the user drops into any folder. On Windows
+  /// the files are staged into a temp dir first and then dragged out as a
+  /// real CF_HDROP via the OLE clipboard (start_windows_drag_out).
   const handleDragOutDownload = useCallback(async (files: FileEntry[]) => {
     if (files.length === 0) return;
     const sessionId = String((files[0] as FileEntry & { _src?: string })._src || "");
     if (!sessionId || sessionId === "local" || files.some(f => (f as FileEntry & { _src?: string })._src !== sessionId)) {
-      showToast("Could not identify the remote session for Finder download");
+      showToast("Could not identify the remote session for drag download");
+      return;
+    }
+    if (!isMacLike()) {
+      // Windows: the backend stages the files synchronously, runs the modal
+      // OLE drag loop, then cleans the staging folder up.
+      const requests = files.map(file => ({
+        remotePath: file.path,
+        name: file.name,
+        isDir: file.is_dir && !file.permissions.startsWith("l"),
+        transferId: crypto.randomUUID(),
+      }));
+      try {
+        await invoke("start_windows_drag_out", { sessionId, files: requests });
+      } catch (error) {
+        if (!/cancelled/i.test(String(error))) {
+          showToast(`Could not start drag download: ${error}`);
+        }
+      }
       return;
     }
     const requests = files.map(file => ({
@@ -1573,12 +1604,12 @@ export default function App() {
     targetName: string,
     crossDir: "to-top" | "to-bottom",
   ) => {
-    const h = await invoke<string>("get_home_dir").catch(() => "/tmp");
-    const tmpDir = h + "/.weterm/cache/transfer-" + crypto.randomUUID();
+    const h = await invoke<string>("get_home_dir").catch(() => null);
+    const tmpDir = joinLocalPath(h ?? (isMacLike() ? "/tmp" : "C:\\Windows\\Temp"), ".weterm", "cache", "transfer-" + crypto.randomUUID());
     try { await invoke("local_create_dir", { path: tmpDir }); } catch {}
     const resolvedName = await resolveConflict(true, targetSessionId, targetRemotePath, srcName);
     if (resolvedName === null) return;
-    const tmpPath = tmpDir + "/" + resolvedName;
+    const tmpPath = joinLocalPath(tmpDir, resolvedName);
     const remoteDest = targetRemotePath + "/" + resolvedName;
     const crossName = `${srcPath} → ${remoteDest} (via ${targetName})`;
     const tid = crypto.randomUUID();
@@ -1647,12 +1678,12 @@ export default function App() {
       logActivity("download", `${f.path} → ${bottomRemotePath}/${safeName} (via temp)`);
       pending.push({ file: f, tid, safeName });
     }
-    const h = await invoke<string>("get_home_dir").catch(() => "/tmp");
-    const tmpDir = h + "/.weterm/cache/transfer-" + crypto.randomUUID();
+    const h = await invoke<string>("get_home_dir").catch(() => null);
+    const tmpDir = joinLocalPath(h ?? (isMacLike() ? "/tmp" : "C:\\Windows\\Temp"), ".weterm", "cache", "transfer-" + crypto.randomUUID());
     try { await invoke("local_create_dir", { path: tmpDir }); } catch {}
     for (const p of pending) {
       await new Promise(r => setTimeout(r, 0));
-      const tmpPath = tmpDir + "/" + p.tid + "-" + p.safeName;
+      const tmpPath = joinLocalPath(tmpDir, p.tid + "-" + p.safeName);
       crossRef.current[p.tid] = {
         targetSessionId: bottomConn.sessionId, tmpPath,
         remoteDest: bottomRemotePath + "/" + p.safeName,
@@ -1698,12 +1729,12 @@ export default function App() {
       logActivity("download", `${f.path} → ${remotePath}/${safeName} (via temp)`);
       pending.push({ file: f, tid, safeName });
     }
-    const h = await invoke<string>("get_home_dir").catch(() => "/tmp");
-    const tmpDir = h + "/.weterm/cache/transfer-" + crypto.randomUUID();
+    const h = await invoke<string>("get_home_dir").catch(() => null);
+    const tmpDir = joinLocalPath(h ?? (isMacLike() ? "/tmp" : "C:\\Windows\\Temp"), ".weterm", "cache", "transfer-" + crypto.randomUUID());
     try { await invoke("local_create_dir", { path: tmpDir }); } catch {}
     for (const p of pending) {
       await new Promise(r => setTimeout(r, 0));
-      const tmpPath = tmpDir + "/" + p.tid + "-" + p.safeName;
+      const tmpPath = joinLocalPath(tmpDir, p.tid + "-" + p.safeName);
       crossRef.current[p.tid] = {
         targetSessionId: activeId, tmpPath,
         remoteDest: remotePath + "/" + p.safeName,
@@ -1740,12 +1771,8 @@ export default function App() {
       return uriList.split('\n')
         .map(u => u.trim())
         .filter(u => u.startsWith('file://'))
-        .map(u => {
-          let path = u.replace(/^file:\/\/localhost/, '').replace(/^file:\/\//, '');
-          // Decode percent-encoded characters but keep slashes
-          try { return decodeURIComponent(path); } catch { return path; }
-        })
-        .filter(p => p && p !== '/');
+        .map(fileUriToPath)
+        .filter(p => p && p !== '/' && !/^[A-Za-z]:[\\/]?$/.test(p));
     }
     // Fallback: try HTML5 File API (works in some WKWebView builds)
     try {
@@ -1776,20 +1803,16 @@ export default function App() {
     const items: FileEntry[] = [];
     for (const rawPath of paths) {
       try {
-        const fpath = rawPath.replace(/\/+$/, "") || "/";
-        if (fpath === "/") continue;
-        const slash = fpath.lastIndexOf("/");
-        const parent = slash > 0 ? fpath.slice(0, slash) : "/";
-        const fname = fpath.slice(slash + 1);
-        if (!fname) continue;
-        const dirFiles = await invoke<FileEntry[]>("local_list_files", { path: parent });
-        const found = dirFiles.find((f: FileEntry) => f.name === fname);
+        const parts = splitLocalPath(rawPath);
+        if (!parts) continue;
+        const dirFiles = await invoke<FileEntry[]>("local_list_files", { path: parts.parent });
+        const found = dirFiles.find((f: FileEntry) => f.name === parts.name);
         if (found) items.push(found);
       } catch { /* skip unresolvable files */ }
     }
     if (items.length === 0) { showToast("Could not read the dropped items"); return; }
     if (targetPanel === "bottom" && bottomConn.type === "local") {
-      setBottomLocalPath(items[0].is_dir ? items[0].path : items[0].path.substring(0, items[0].path.lastIndexOf("/")) || "/");
+      setBottomLocalPath(items[0].is_dir ? items[0].path : localParentPath(items[0].path));
       return;
     }
 
@@ -2256,7 +2279,7 @@ export default function App() {
               </div>
               <PathBar
                 type={bottomConn.type === "remote" ? "remote" : "local"}
-                currentPath={bottomConn.type === "remote" ? bottomRemotePath : bottomLocalPath}
+                currentPath={bottomConn.type === "remote" ? bottomRemotePath : localDir}
                 onNavigate={handleBottomNavigate}
               />
             </div>
@@ -2277,7 +2300,7 @@ export default function App() {
                   setRefreshKey(k => k + 1);
                 }} crossTargetName={activeSession ? `${activeSession.username}@${activeSession.host}` : undefined} onTransferToRemote={handleBottomCrossTransfer} onBatchTransferToRemote={handleBottomCrossTransferBatch} onRename={(f) => handleBottomRemoteRename(f)} onNewFolder={handleBottomRemoteNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} fileColumnWidths={settings.fileColumnWidths} onColumnWidthsChange={handleColumnWidthsChange} />
               ) : (
-                <FileBrowser type="local" sessionId="" currentPath={bottomLocalPath} refreshKey={refreshKey} onNavigate={handleBottomNavigate} onUpload={handleContextUpload} onDelete={(f) => handleContextDelete(f, "local")} onBatchUpload={handleBatchUpload} onBatchDelete={handleBatchDeleteLocal} onRename={(f) => handleLocalRename(f)} onNewFolder={handleLocalNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} fileColumnWidths={settings.fileColumnWidths} onColumnWidthsChange={handleColumnWidthsChange} />
+                <FileBrowser type="local" sessionId="" currentPath={localDir} refreshKey={refreshKey} onNavigate={handleBottomNavigate} onUpload={handleContextUpload} onDelete={(f) => handleContextDelete(f, "local")} onBatchUpload={handleBatchUpload} onBatchDelete={handleBatchDeleteLocal} onRename={(f) => handleLocalRename(f)} onNewFolder={handleLocalNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} fileColumnWidths={settings.fileColumnWidths} onColumnWidthsChange={handleColumnWidthsChange} />
               )}
             </div>
           </div>

@@ -4,7 +4,8 @@ import { save, open, ask } from "@tauri-apps/plugin-dialog";
 import { Download, FilePlus2, FileText, FileUp, FolderOpen, NotebookPen, Save, X } from "lucide-react";
 import type { NotepadFileInfo } from "../types";
 import { showToast } from "../toastStore";
-import { validateFileName } from "../logic";
+import { validateLocalFileName } from "../logic";
+import { joinLocalPath, pathBaseName, defaultMonoFontStack } from "../platform";
 import { SpringSurface } from "../ui/spring";
 
 const LAST_FILE_KEY = "weterm_notepad_last_file";
@@ -131,7 +132,7 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
     const path = Array.isArray(result) ? result[0] : result;
     if (!path) return;
     const text = await invoke<string>("local_read_file", { path });
-    const original = path.split("/").pop() || "imported";
+    const original = pathBaseName(path) || "imported";
     // Import into a new internal document; never overwrite an existing note.
     const name = `${original.replace(/\.txt$/i, "")}-${Date.now()}.txt`;
     selectNote(savePath, name, text, true);
@@ -148,12 +149,12 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
     if (renameRef.current) return;
     renameRef.current = true;
     const name = renameName.trim().endsWith(".txt") ? renameName.trim() : renameName.trim() + ".txt";
-    const invalid = validateFileName(renameName.trim());
+    const invalid = validateLocalFileName(renameName.trim());
     if (invalid) { showToast(invalid); renameRef.current = false; return; }
     if (name === fileName) { setRenaming(false); return; }
     await runOperation(async () => {
       if (!files.some(f => f.name === fileName)) await invoke("save_notepad", { dirPath: savePath, fileName, content: noteRef.current.text });
-      await invoke("local_rename", { oldPath: `${savePath}/${fileName}`, newPath: `${savePath}/${name}` });
+      await invoke("local_rename", { oldPath: joinLocalPath(savePath, fileName), newPath: joinLocalPath(savePath, name) });
       selectNote(savePath, name, noteRef.current.text); refreshFiles();
     });
     setRenaming(false);
@@ -167,7 +168,7 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
       refreshFiles();
     });
   };
-  const notepadFont = `${fontSize ?? 12}px/1.55 ${fontFamily || "'SF Mono', Menlo, monospace"}`;
+  const notepadFont = `${fontSize ?? 12}px/1.55 ${fontFamily || defaultMonoFontStack()}`;
   const applyDroppedData = useCallback(async (data: any) => {
     if (!data?.path) return;
     const target = { ...noteRef.current };
@@ -236,9 +237,9 @@ export default function Notepad({ savePath, height, fontFamily, fontSize }: Prop
       <div className="np-toolbar">
         <button onClick={() => { refreshFiles(); setShowFiles(!showFiles); }} title="Browse saved documents" className="icon-btn"><FolderOpen size={14} /></button>
         <button onClick={handleNewFile} title="Create a new document" className="icon-btn"><FilePlus2 size={14} /></button>
-        <button onClick={handleBrowseFiles} title="Open a file from your Mac" className="icon-btn"><FileUp size={14} /></button>
+        <button onClick={handleBrowseFiles} title="Open a file from your computer" className="icon-btn"><FileUp size={14} /></button>
         <button onClick={handleSave} title="Save to Weterm notepad" className="icon-btn"><Save size={14} /></button>
-        <button onClick={handleSaveAs} title="Export to a file on your Mac" className="icon-btn"><Download size={14} /></button>
+        <button onClick={handleSaveAs} title="Export to a file on your computer" className="icon-btn"><Download size={14} /></button>
       </div>
       {loadError && (
         <div className="fb-error" role="alert">

@@ -7,7 +7,14 @@ on:
 
 jobs:
   check:
-    runs-on: macos-15
+    strategy:
+      matrix:
+        include:
+          - os: macos-15
+            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
+          - os: windows-latest
+            rust-targets: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -15,18 +22,25 @@ jobs:
           node-version: 22
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: aarch64-apple-darwin,x86_64-apple-darwin
+          targets: ${{ matrix.rust-targets }}
       - name: Install frontend dependencies
         run: npm install
       - name: Frontend tests
         run: npm test
       - name: Frontend build
         run: npm run build
-      - name: Rust check (both targets)
+      - name: Rust check (both macOS targets)
+        if: runner.os == 'macOS'
         run: |
           cd src-tauri
           cargo check --target aarch64-apple-darwin
           cargo check --target x86_64-apple-darwin
+      - name: Rust check + clippy (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cd src-tauri
+          cargo check
+          cargo clippy --all-targets -- -D warnings
       - name: Rust tests
         run: |
           cd src-tauri

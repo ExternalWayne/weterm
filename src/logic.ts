@@ -67,6 +67,28 @@ export function validateFileName(name: string): string | null {
     ? "Enter a name without slashes, control characters, or reserved names" : null;
 }
 
+/** True when a file browser at `path` should show the ".." parent row. */
+export function hasParentRow(path: string, isLocal: boolean): boolean {
+  if (!isLocal) return path !== "/";
+  if (path === "/" || path === "~") return false;
+  if (/^[A-Za-z]:[\\/]?$/.test(path.trim())) return false; // drive root
+  return true;
+}
+
+/**
+ * Stricter validation for local file names. Remote POSIX names may legally
+ * contain ":" or trailing spaces/dots, so those stay allowed by
+ * validateFileName; Windows local names may not. Reserved device names are
+ * already rejected above (harmless on macOS, correct on Windows).
+ */
+export function validateLocalFileName(name: string): string | null {
+  const base = validateFileName(name);
+  if (base) return base;
+  if (/[\\<>:"|?*]/.test(name)) return "A local file name cannot contain \\ / : * ? \" < > |";
+  if (/[\s.]$/.test(name)) return "A local file name cannot end with a space or period";
+  return null;
+}
+
 export function uniqueFileName(name: string, existing: Set<string>, isDir = false): string {
   if (!existing.has(name)) { existing.add(name); return name; }
   const dot = isDir ? -1 : name.lastIndexOf(".");
@@ -84,8 +106,13 @@ export function shellQuote(value: string): string {
 }
 
 export function topLevelSelection<T extends { path: string; is_dir: boolean }>(files: T[]): T[] {
-  return files.filter(file => !files.some(parent => parent !== file && parent.is_dir
-    && file.path.startsWith(parent.path.replace(/\/+$/, "") + "/")));
+  return files.filter(file => !files.some(parent => {
+    if (parent === file || !parent.is_dir) return false;
+    const base = parent.path.replace(/[\\/]+$/, "");
+    if (!base) return false;
+    // Accept either separator style so Windows local paths nest correctly.
+    return file.path.startsWith(base + "/") || file.path.startsWith(base + "\\");
+  }));
 }
 
 export type FileSortKey = "name" | "permissions" | "owner" | "modified" | "size";

@@ -10,16 +10,37 @@ on:
 
 jobs:
   release:
-    runs-on: macos-15
+    strategy:
+      matrix:
+        include:
+          - os: macos-15
+          - os: windows-latest
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
 
-      # The DMGs and their SHA-256 sums in releases/ are built and verified
-      # locally before tagging (hdiutil verify + codesign). Publish exactly
-      # those artifacts so the release matches the audited binaries.
-      - name: Publish release
+      # macOS: the DMGs and their SHA-256 sums in releases/ are built and
+      # verified locally before tagging (hdiutil verify + codesign). Publish
+      # exactly those artifacts so the release matches the audited binaries.
+      - name: Publish macOS release
+        if: runner.os == 'macOS'
         uses: softprops/action-gh-release@v2
         with:
           files: |
             releases/Weterm_1.1.0_*.dmg
             releases/SHA256SUMS-1.1.0.txt
+
+      # Windows: build the NSIS installer fresh on the tag; artifacts carry
+      # the tag name so the filename is predictable.
+      - name: Install frontend dependencies
+        if: runner.os == 'Windows'
+        run: npm install
+      - name: Build Windows installer
+        if: runner.os == 'Windows'
+        run: npm run tauri build
+      - name: Publish Windows release
+        if: runner.os == 'Windows'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            src-tauri/target/release/bundle/nsis/*.exe

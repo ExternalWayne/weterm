@@ -48,7 +48,7 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
       cursorBlink: true, cursorStyle: "block",
       fontSize: fontSize ?? 13, scrollback: 2000,
       allowTransparency: false,
-      fontFamily: fontFamily ?? "'JetBrains Mono', 'SF Mono', monospace",
+      fontFamily: fontFamily ?? "'JetBrains Mono', 'SF Mono', 'Cascadia Code', 'Consolas', monospace",
       theme: getTerminalTheme(terminalBgColor, terminalFgColor),
     });
     const fit = new FitAddon();

@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback, useRef, memo, useMemo } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { showToast } from "../toastStore";
-import { sortFileEntries, topLevelSelection } from "../logic";
+import { sortFileEntries, topLevelSelection, hasParentRow } from "../logic";
 import type { FileSortKey, FileSortState } from "../logic";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -368,7 +368,17 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
   }, [ctxMenu, emptyMenu]);
 
   const up = () => {
-    // Remove trailing slashes
+    if (type === "local") {
+      // Local paths may be POSIX, ~/ tilde, or Windows drive paths.
+      const clean = currentPath.replace(/[\\/]+$/, "") || "/";
+      if (clean === "/" || clean === "~" || /^[A-Za-z]:[\\/]?$/.test(clean)) return;
+      if (!clean.includes("/") && !clean.includes("\\")) return;
+      const idx = Math.max(clean.lastIndexOf("/"), clean.lastIndexOf("\\"));
+      if (/^[A-Za-z]:/.test(clean) && idx <= 2) { onNavigate(clean.slice(0, 3)); return; }
+      onNavigate(idx === 0 ? "/" : clean.slice(0, idx));
+      return;
+    }
+    // Remove trailing slashes (remote paths are POSIX)
     const clean = currentPath.replace(/\/+$/, "") || "/";
     // At root: nowhere to go
     if (clean === "/" || clean === "~") return;
@@ -645,7 +655,7 @@ export default memo(function FileBrowser({ type, sessionId, currentPath, refresh
         const p = clampMenuPoint(e.clientX, e.clientY);
         setEmptyMenu({ x: p.x, y: p.y });
       }}>
-        {currentPath !== "/" && (
+        {(hasParentRow(currentPath, type === "local")) && (
           <div className="fb-row" onDoubleClick={up} title="Go to parent directory">
             <span className="fb-check-cell" />
             <span className="fb-n"><FileItemIcon isDirectory />..</span>
