@@ -26,11 +26,11 @@ jobs:
           npx tauri ios build --no-sign --debug --target aarch64-sim --ci 2>&1 | tee /tmp/ios-build.log || {
             status=$?
             {
-              echo "### iOS simulator build failed (last 200 lines)"
+              echo "### iOS simulator build failed (last 40 lines)"
               echo '```'
-              tail -n 200 /tmp/ios-build.log
+              tail -n 40 /tmp/ios-build.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            python3 -c "import urllib.parse; lines = open('/tmp/ios-build.log', errors='replace').read().splitlines()[-120:]; print('::error::' + urllib.parse.quote('\n'.join(lines), safe=''))"
+            python3 -c "import urllib.parse; lines = open('/tmp/ios-build.log', errors='replace').read().splitlines()[-30:]; print('::error::' + urllib.parse.quote('\n'.join(lines), safe=''))"
             exit $status
           }
