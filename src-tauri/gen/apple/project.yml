@@ -79,6 +79,7 @@ targets:
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework
       - sdk: Security.framework
+      - sdk: libz.tbd
       - sdk: UIKit.framework
       - sdk: WebKit.framework
     preBuildScripts:

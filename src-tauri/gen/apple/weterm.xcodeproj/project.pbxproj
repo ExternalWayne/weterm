@@ -13,6 +13,7 @@
 		637824E9D807FC9F56AB24E0 /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B01EE87C666EBA3D60AC2928 /* CoreGraphics.framework */; };
 		6CF70B87D39976A810147FF4 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2E0026F0A568C54DA1A6D43A /* UIKit.framework */; };
 		8E9A58BF3AE0EB5BFAAA5631 /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 73C9832C219D560D34DC9E2C /* libapp.a */; };
+		B9961C8F90CCEC0213C785E1 /* libz.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = 90C9373861CE03EDEBCC3E1F /* libz.tbd */; };
 		C607D0E1DD5832CA2BC4DDBB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5ECEF9AB610E02A3C647DD5E /* Assets.xcassets */; };
 		CDBE2E6B6FBDF77317ADF3EC /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B584634C41D26580133DBB3F /* WebKit.framework */; };
 		CE2D4ABC26F672332F219E3D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 5786D5554DA8E847C1D768A0 /* LaunchScreen.storyboard */; };
@@ -38,6 +39,7 @@
 		73C9832C219D560D34DC9E2C /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
 		863AB8F5EC2E51D935C9960E /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
 		89D563BF228E1BBDEF776A46 /* windows_support.rs */ = {isa = PBXFileReference; path = windows_support.rs; sourceTree = "<group>"; };
+		90C9373861CE03EDEBCC3E1F /* libz.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libz.tbd; path = usr/lib/libz.tbd; sourceTree = SDKROOT; };
 		B01EE87C666EBA3D60AC2928 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
 		B07B617A40763012CDB55358 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
 		B584634C41D26580133DBB3F /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
@@ -60,6 +62,7 @@
 				F8444F7D78034174E0A091B5 /* MetalKit.framework in Frameworks */,
 				2F0F4947D7E0A7617730F184 /* QuartzCore.framework in Frameworks */,
 				50FD2332A3B28BCD1D87FAEE /* Security.framework in Frameworks */,
+				B9961C8F90CCEC0213C785E1 /* libz.tbd in Frameworks */,
 				6CF70B87D39976A810147FF4 /* UIKit.framework in Frameworks */,
 				CDBE2E6B6FBDF77317ADF3EC /* WebKit.framework in Frameworks */,
 			);
@@ -106,6 +109,7 @@
 			children = (
 				B01EE87C666EBA3D60AC2928 /* CoreGraphics.framework */,
 				73C9832C219D560D34DC9E2C /* libapp.a */,
+				90C9373861CE03EDEBCC3E1F /* libz.tbd */,
 				D5123C89B89F1235AE24E28C /* Metal.framework */,
 				52B157740D0D79B8FC2CBD6E /* MetalKit.framework */,
 				863AB8F5EC2E51D935C9960E /* QuartzCore.framework */,
