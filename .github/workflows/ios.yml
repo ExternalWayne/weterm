@@ -36,6 +36,14 @@ jobs:
           }
       - name: Smoke test on iOS Simulator
         run: |
+          set -e
+          exec > /tmp/ios-smoke.log 2>&1
+          fail() {
+            status=$?
+            python3 -c "import urllib.parse; lines = open('/tmp/ios-smoke.log', errors='replace').read().splitlines()[-40:]; print('::error::' + urllib.parse.quote('\n'.join(lines), safe=''))"
+            exit $status
+          }
+          trap fail ERR
           APP=$(find src-tauri/gen/apple -type d -name "Weterm.app" | head -n 1)
           echo "App bundle: $APP"
           test -n "$APP"
@@ -47,3 +55,4 @@ jobs:
           xcrun simctl launch "$UDID" com.weterm.ios
           sleep 8
           xcrun simctl spawn "$UDID" launchctl list | grep -q "com.weterm.ios" && echo "App is running"
+          cat /tmp/ios-smoke.log
