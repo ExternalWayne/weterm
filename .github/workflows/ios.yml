@@ -54,28 +54,28 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
-          if ! xcrun simctl launch "$UDID" com.weterm.ios; then
+          if ! xcrun simctl launch "$UDID" com.weterm.ios > /tmp/ios-launch.log 2>&1; then
+            cat /tmp/ios-launch.log
+            python3 -c "import urllib.parse; text = open('/tmp/ios-launch.log', errors='replace').read(); print('::error::LAUNCH: ' + urllib.parse.quote(text[:2800], safe=''))" >&3
             {
               echo "App bundle: $APP"
               ls -la "$APP"
-              echo "--- plist ---"
-              plutil -p "$APP/Info.plist"
-              echo "--- binary ---"
+              echo "--- file ---"
               file "$APP/Weterm" || true
               echo "--- codesign ---"
               codesign -dv --verbose=4 "$APP" 2>&1 || true
               codesign -d --entitlements - "$APP" 2>&1 || true
-              echo "--- linked libs ---"
-              otool -L "$APP/Weterm" 2>&1 | head -n 30 || true
+              echo "--- plist ---"
+              plutil -p "$APP/Info.plist" | head -n 70
             } > /tmp/ios-bundle.log 2>&1
-            emit /tmp/ios-bundle.log
-            xcrun simctl spawn "$UDID" log show --last 120s --style compact --predicate 'process == "Weterm" OR process == "SpringBoard" OR process == "runningboardd" OR process == "installd" OR process == "amfid" OR eventMessage CONTAINS "com.weterm.ios"' 2>&1 | grep -iE "weterm|error|fail|denied|invalid|crash|terminat|dyld|signature|not valid|launch" | tail -n 30 > /tmp/ios-simlog.log || true
-            emit /tmp/ios-simlog.log
-            find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/"$UDID" -name "*.ips" -mmin -5 2>/dev/null | head -n 5 > /tmp/ios-crash.log || true
-            for f in $(find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/"$UDID" -name "*Weterm*.ips" -mmin -5 2>/dev/null | head -n 1); do
-              head -c 2000 "$f" >> /tmp/ios-crash.log
+            python3 -c "import urllib.parse; text = open('/tmp/ios-bundle.log', errors='replace').read(); print('::error::BUNDLE: ' + urllib.parse.quote(text[:2800], safe=''))" >&3
+            xcrun simctl spawn "$UDID" log show --last 90s --style compact --predicate 'process == "Weterm" OR eventMessage CONTAINS[c] "com.weterm.ios" OR eventMessage CONTAINS[c] "Weterm"' 2>&1 | tail -n 40 > /tmp/ios-simlog.log || true
+            python3 -c "import urllib.parse; text = open('/tmp/ios-simlog.log', errors='replace').read(); print('::error::SIMLOG: ' + urllib.parse.quote(text[-2800:], safe=''))" >&3
+            find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/"$UDID"/data/Library/Logs/CrashReporter -name "*.ips" -mmin -5 2>/dev/null | head -n 5 > /tmp/ios-crash.log || true
+            for f in $(find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/"$UDID"/data/Library/Logs/CrashReporter -name "*Weterm*.ips" -mmin -5 2>/dev/null | head -n 1); do
+              head -c 2200 "$f" >> /tmp/ios-crash.log
             done
-            emit /tmp/ios-crash.log
+            python3 -c "import urllib.parse; text = open('/tmp/ios-crash.log', errors='replace').read(); print('::error::CRASH: ' + urllib.parse.quote(text[:2800], safe=''))" >&3
             exit 4
           fi
           sleep 8
