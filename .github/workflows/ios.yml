@@ -13,9 +13,13 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "src-tauri -> target"
       - name: Ensure xcodegen is available
         run: command -v xcodegen >/dev/null || brew install xcodegen
       - name: Install frontend dependencies
@@ -40,10 +44,12 @@ jobs:
           exec > /tmp/ios-smoke.log 2>&1
           fail() {
             status=$?
-            python3 -c "import urllib.parse; lines = open('/tmp/ios-smoke.log', errors='replace').read().splitlines()[-40:]; print('::error::' + urllib.parse.quote('\n'.join(lines), safe=''))"
+            python3 -c "import urllib.parse; lines = open('/tmp/ios-smoke.log', errors='replace').read().splitlines()[-25:]; print('::error::' + urllib.parse.quote('\n'.join(lines), safe=''))" >&2
             exit $status
           }
           trap fail ERR
+          set -x
+          xcrun simctl list devices available | head -n 30
           APP=$(find src-tauri/gen/apple -type d -name "Weterm.app" | head -n 1)
           echo "App bundle: $APP"
           test -n "$APP"
@@ -55,4 +61,4 @@ jobs:
           xcrun simctl launch "$UDID" com.weterm.ios
           sleep 8
           xcrun simctl spawn "$UDID" launchctl list | grep -q "com.weterm.ios" && echo "App is running"
-          cat /tmp/ios-smoke.log
+          cat /tmp/ios-smoke.log >&2
