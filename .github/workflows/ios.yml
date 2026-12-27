@@ -70,6 +70,7 @@ jobs:
             for f in $(find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/"$UDID" -name "*Weterm*.ips" -mmin -5 2>/dev/null | head -n 1); do
               head -c 2000 "$f"
             done
+            python3 -c "import urllib.parse; text = open('/tmp/ios-smoke.log', errors='replace').read(); print('::error::' + urllib.parse.quote(text[-2800:], safe=''))" >&3
             exit 4
           fi
           sleep 8
