@@ -11,6 +11,8 @@ interface Props { session: SessionConfig; onCommand?: (command: string) => void;
 
 export interface SshTerminalHandle {
   pasteText: (text: string) => void;
+  /** Send raw terminal input (special keys, escape sequences) through onData. */
+  sendData: (data: string) => void;
 }
 
 const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTerminal({ session, onCommand, fontSize, fontFamily, onFontSizeChange, isRecording, onRecordingData, onPasteConfirm, terminalBgColor, terminalFgColor }, ref) {
@@ -20,6 +22,7 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
   const poll = useRef<ReturnType<typeof setTimeout> | null>(null);
   const cmdBuf = useRef("");
   const writeQueue = useRef<Promise<void>>(Promise.resolve());
+  const sendDataRef = useRef<(data: string) => void>(() => {});
   const onCommandRef = useRef(onCommand);
   onCommandRef.current = onCommand;
   const onFontSizeChangeRef = useRef(onFontSizeChange);
@@ -37,6 +40,9 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
     pasteText: (text: string) => {
       term.current?.paste(text);
       term.current?.focus();
+    },
+    sendData: (data: string) => {
+      sendDataRef.current(data);
     },
   }), [session.id]);
 
@@ -56,6 +62,15 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
     t.open(elRef.current);
     term.current = t;
     fitRef.current = fit;
+
+    // Raw input injected by the on-screen key bar (Esc, Tab, Ctrl+C, arrows).
+    // Shares the write queue so it stays ordered with typed input and paste.
+    sendDataRef.current = (data: string) => {
+      writeQueue.current = writeQueue.current.then(async () => {
+        if (disposed || readFailed) return;
+        await invoke("ssh_terminal_write", { id: session.id, data });
+      }).catch(e => { if (!disposed) showToast(`Terminal write failed: ${e}`); });
+    };
 
     // Use onData — handles ALL keyboard input including:
     // regular keys, Enter, Backspace, Tab, arrows, Ctrl+key, paste, etc.

@@ -59,6 +59,8 @@ if (!tauri) {
     switch (cmd) {
       case "get_home_dir":
         return "/Users/binliu";
+      case "get_default_local_dir":
+        return "/Users/binliu/Desktop";
       case "ssh_probe_host_key":
         return {
           known: false,
@@ -181,6 +183,41 @@ if (!tauri) {
         return null;
       case "load_activity_history":
         return [];
+      case "sftp_read_file":
+        return "#!/bin/sh\necho \"Hello from Weterm preview\"\n";
+      case "sftp_upload":
+      case "sftp_upload_dir":
+      case "sftp_download":
+      case "sftp_download_dir": {
+        // Simulate a transfer so the Transfers tab can be previewed.
+        const tid = String(args?.transferId ?? "");
+        const isUpload = cmd.startsWith("sftp_upload");
+        const total = 4_500_000;
+        let written = 0;
+        const emit = (event: string, payload: unknown) => {
+          const handlers = listeners.get(event);
+          if (!handlers) return;
+          for (const id of [...handlers]) callbacks.get(id)?.({ event, id, payload });
+        };
+        const timer = setInterval(() => {
+          written = Math.min(total, written + 650_000);
+          if (written >= total) {
+            clearInterval(timer);
+            emit("transfer-complete", { id: tid, success: true, error: "" });
+          } else {
+            emit("transfer-progress", {
+              id: tid,
+              name: isUpload ? "upload" : "download",
+              direction: isUpload ? "upload" : "download",
+              written, total, speed: 1_300_000, eta: Math.round((total - written) / 1_300_000),
+              status: "transferring",
+            });
+          }
+        }, 450);
+        return null;
+      }
+      case "import_key_file":
+        return String(args?.source ?? "");
       case "save_connections":
       case "save_settings":
       case "save_activity_history":
@@ -189,6 +226,11 @@ if (!tauri) {
       case "delete_notepad_file":
       case "local_create_dir":
       case "local_delete":
+      case "local_rename":
+      case "sftp_create_dir":
+      case "sftp_delete":
+      case "sftp_rename":
+      case "sftp_write_file":
       case "clear_known_hosts":
         return null;
       default:

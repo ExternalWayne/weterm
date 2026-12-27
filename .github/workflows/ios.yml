@@ -1,0 +1,24 @@
+name: Build Weterm for iOS
+
+on:
+  push:
+    branches: ["**"]
+  pull_request:
+
+jobs:
+  ios-simulator:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim
+      - name: Ensure xcodegen is available
+        run: command -v xcodegen >/dev/null || brew install xcodegen
+      - name: Install frontend dependencies
+        run: npm install
+      - name: Build iOS simulator app (unsigned)
+        run: npx tauri ios build --no-sign --debug --target aarch64-sim --ci

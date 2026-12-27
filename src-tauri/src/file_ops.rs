@@ -130,7 +130,7 @@ pub fn ensure_destination_absent(path: &Path) -> Result<(), String> {
 }
 
 /// Atomically rename without replacing a pre-existing path.
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 pub fn rename_noreplace(source: &Path, destination: &Path) -> Result<(), String> {
     use std::os::unix::ffi::OsStrExt;
     use std::ffi::CString;
@@ -157,7 +157,7 @@ pub fn rename_noreplace(source: &Path, destination: &Path) -> Result<(), String>
     super::windows_support::rename_noreplace(source, destination)
 }
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
+#[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows")))]
 pub fn rename_noreplace(source: &Path, destination: &Path) -> Result<(), String> {
     ensure_destination_absent(destination)?;
     std::fs::rename(source, destination).map_err(|e| e.to_string())

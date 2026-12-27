@@ -1,0 +1,474 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		0B89B4940E9B4654C0F6F92D /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D5123C89B89F1235AE24E28C /* Metal.framework */; };
+		2F0F4947D7E0A7617730F184 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 863AB8F5EC2E51D935C9960E /* QuartzCore.framework */; };
+		50FD2332A3B28BCD1D87FAEE /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3E40AB2AAF1C9E9CD0456C81 /* Security.framework */; };
+		637824E9D807FC9F56AB24E0 /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B01EE87C666EBA3D60AC2928 /* CoreGraphics.framework */; };
+		6CF70B87D39976A810147FF4 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2E0026F0A568C54DA1A6D43A /* UIKit.framework */; };
+		8E9A58BF3AE0EB5BFAAA5631 /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = 73C9832C219D560D34DC9E2C /* libapp.a */; };
+		C607D0E1DD5832CA2BC4DDBB /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = 5ECEF9AB610E02A3C647DD5E /* Assets.xcassets */; };
+		CDBE2E6B6FBDF77317ADF3EC /* WebKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B584634C41D26580133DBB3F /* WebKit.framework */; };
+		CE2D4ABC26F672332F219E3D /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = 5786D5554DA8E847C1D768A0 /* LaunchScreen.storyboard */; };
+		CEDA32349DFED918DAB05547 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = FAE44BA2B801F1196BAAEE40 /* assets */; };
+		F011FE37BBE79C2FC7410027 /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = 25B062CF935A319E50B9FBB3 /* main.mm */; };
+		F8444F7D78034174E0A091B5 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 52B157740D0D79B8FC2CBD6E /* MetalKit.framework */; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		021A6477DDFF3DBFA02D47B2 /* weterm_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = weterm_iOS.entitlements; sourceTree = "<group>"; };
+		09A8A7835063C42ABC0138A5 /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
+		25B062CF935A319E50B9FBB3 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
+		2E0026F0A568C54DA1A6D43A /* UIKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = UIKit.framework; path = System/Library/Frameworks/UIKit.framework; sourceTree = SDKROOT; };
+		3E40AB2AAF1C9E9CD0456C81 /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
+		3F4291CF4E45312D841A2FC3 /* windows_drag_out.rs */ = {isa = PBXFileReference; path = windows_drag_out.rs; sourceTree = "<group>"; };
+		45852B92B6A087866B8CA636 /* ssh_manager.rs */ = {isa = PBXFileReference; path = ssh_manager.rs; sourceTree = "<group>"; };
+		4FCC593AC01602CBE7A3D91A /* file_ops.rs */ = {isa = PBXFileReference; path = file_ops.rs; sourceTree = "<group>"; };
+		52B157740D0D79B8FC2CBD6E /* MetalKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = MetalKit.framework; path = System/Library/Frameworks/MetalKit.framework; sourceTree = SDKROOT; };
+		56DB7D8B7B9934F5BA746F35 /* weterm_iOS.app */ = {isa = PBXFileReference; includeInIndex = 0; lastKnownFileType = wrapper.application; path = weterm_iOS.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		5786D5554DA8E847C1D768A0 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
+		5ECEF9AB610E02A3C647DD5E /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		64AEF6A6AB7ED435A3537DF5 /* lib.rs */ = {isa = PBXFileReference; path = lib.rs; sourceTree = "<group>"; };
+		73C9832C219D560D34DC9E2C /* libapp.a */ = {isa = PBXFileReference; lastKnownFileType = archive.ar; path = libapp.a; sourceTree = "<group>"; };
+		863AB8F5EC2E51D935C9960E /* QuartzCore.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = QuartzCore.framework; path = System/Library/Frameworks/QuartzCore.framework; sourceTree = SDKROOT; };
+		89D563BF228E1BBDEF776A46 /* windows_support.rs */ = {isa = PBXFileReference; path = windows_support.rs; sourceTree = "<group>"; };
+		B01EE87C666EBA3D60AC2928 /* CoreGraphics.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = CoreGraphics.framework; path = System/Library/Frameworks/CoreGraphics.framework; sourceTree = SDKROOT; };
+		B07B617A40763012CDB55358 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		B584634C41D26580133DBB3F /* WebKit.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WebKit.framework; path = System/Library/Frameworks/WebKit.framework; sourceTree = SDKROOT; };
+		BF3457AABFB0B9AE512D2C7D /* bindings.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = bindings.h; sourceTree = "<group>"; };
+		C741ADFBC28189698CE18E66 /* sftp_manager.rs */ = {isa = PBXFileReference; path = sftp_manager.rs; sourceTree = "<group>"; };
+		D5123C89B89F1235AE24E28C /* Metal.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Metal.framework; path = System/Library/Frameworks/Metal.framework; sourceTree = SDKROOT; };
+		E0C5C45502588708385DEB65 /* macos_file_promise.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = macos_file_promise.m; sourceTree = "<group>"; };
+		F41AE6AEB4A9E91A35642478 /* ios_keychain.rs */ = {isa = PBXFileReference; path = ios_keychain.rs; sourceTree = "<group>"; };
+		FAE44BA2B801F1196BAAEE40 /* assets */ = {isa = PBXFileReference; lastKnownFileType = folder; path = assets; sourceTree = SOURCE_ROOT; };
+/* End PBXFileReference section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		7F83BB552023843D8A7769E4 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8E9A58BF3AE0EB5BFAAA5631 /* libapp.a in Frameworks */,
+				637824E9D807FC9F56AB24E0 /* CoreGraphics.framework in Frameworks */,
+				0B89B4940E9B4654C0F6F92D /* Metal.framework in Frameworks */,
+				F8444F7D78034174E0A091B5 /* MetalKit.framework in Frameworks */,
+				2F0F4947D7E0A7617730F184 /* QuartzCore.framework in Frameworks */,
+				50FD2332A3B28BCD1D87FAEE /* Security.framework in Frameworks */,
+				6CF70B87D39976A810147FF4 /* UIKit.framework in Frameworks */,
+				CDBE2E6B6FBDF77317ADF3EC /* WebKit.framework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		05059F1AED9C8B3D39CD7918 /* bindings */ = {
+			isa = PBXGroup;
+			children = (
+				BF3457AABFB0B9AE512D2C7D /* bindings.h */,
+			);
+			path = bindings;
+			sourceTree = "<group>";
+		};
+		09B518154A4CA77B0A7610BB /* weterm */ = {
+			isa = PBXGroup;
+			children = (
+				25B062CF935A319E50B9FBB3 /* main.mm */,
+				05059F1AED9C8B3D39CD7918 /* bindings */,
+			);
+			path = weterm;
+			sourceTree = "<group>";
+		};
+		2EE889A4ECD0C7C193DE6FF9 /* Sources */ = {
+			isa = PBXGroup;
+			children = (
+				09B518154A4CA77B0A7610BB /* weterm */,
+			);
+			path = Sources;
+			sourceTree = "<group>";
+		};
+		6497C5F70EB2B4DDD2CDE54F /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				56DB7D8B7B9934F5BA746F35 /* weterm_iOS.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		71D18CC63E1DED456853E39D /* Frameworks */ = {
+			isa = PBXGroup;
+			children = (
+				B01EE87C666EBA3D60AC2928 /* CoreGraphics.framework */,
+				73C9832C219D560D34DC9E2C /* libapp.a */,
+				D5123C89B89F1235AE24E28C /* Metal.framework */,
+				52B157740D0D79B8FC2CBD6E /* MetalKit.framework */,
+				863AB8F5EC2E51D935C9960E /* QuartzCore.framework */,
+				3E40AB2AAF1C9E9CD0456C81 /* Security.framework */,
+				2E0026F0A568C54DA1A6D43A /* UIKit.framework */,
+				B584634C41D26580133DBB3F /* WebKit.framework */,
+			);
+			name = Frameworks;
+			sourceTree = "<group>";
+		};
+		7FFD14D1BE70AB106325AE16 /* src */ = {
+			isa = PBXGroup;
+			children = (
+				4FCC593AC01602CBE7A3D91A /* file_ops.rs */,
+				F41AE6AEB4A9E91A35642478 /* ios_keychain.rs */,
+				64AEF6A6AB7ED435A3537DF5 /* lib.rs */,
+				E0C5C45502588708385DEB65 /* macos_file_promise.m */,
+				09A8A7835063C42ABC0138A5 /* main.rs */,
+				C741ADFBC28189698CE18E66 /* sftp_manager.rs */,
+				45852B92B6A087866B8CA636 /* ssh_manager.rs */,
+				3F4291CF4E45312D841A2FC3 /* windows_drag_out.rs */,
+				89D563BF228E1BBDEF776A46 /* windows_support.rs */,
+			);
+			name = src;
+			path = ../../src;
+			sourceTree = "<group>";
+		};
+		8043E0C50DA66A2F6D9F7636 /* weterm_iOS */ = {
+			isa = PBXGroup;
+			children = (
+				B07B617A40763012CDB55358 /* Info.plist */,
+				021A6477DDFF3DBFA02D47B2 /* weterm_iOS.entitlements */,
+			);
+			path = weterm_iOS;
+			sourceTree = "<group>";
+		};
+		AFF2F24084E4FA13522C1BC2 /* Externals */ = {
+			isa = PBXGroup;
+			children = (
+			);
+			path = Externals;
+			sourceTree = "<group>";
+		};
+		D3CC7C1D1AEB7D986D84C099 = {
+			isa = PBXGroup;
+			children = (
+				FAE44BA2B801F1196BAAEE40 /* assets */,
+				5ECEF9AB610E02A3C647DD5E /* Assets.xcassets */,
+				5786D5554DA8E847C1D768A0 /* LaunchScreen.storyboard */,
+				AFF2F24084E4FA13522C1BC2 /* Externals */,
+				2EE889A4ECD0C7C193DE6FF9 /* Sources */,
+				7FFD14D1BE70AB106325AE16 /* src */,
+				8043E0C50DA66A2F6D9F7636 /* weterm_iOS */,
+				71D18CC63E1DED456853E39D /* Frameworks */,
+				6497C5F70EB2B4DDD2CDE54F /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		D2908D765C51CA0370E51C38 /* weterm_iOS */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 502CE28D47D53BA85F8C1293 /* Build configuration list for PBXNativeTarget "weterm_iOS" */;
+			buildPhases = (
+				03C51D73B16830C2352E481E /* Build Rust Code */,
+				9E1CC74DCEBC555246FA4476 /* Sources */,
+				8567DAAEC973B3D12E693A9A /* Resources */,
+				7F83BB552023843D8A7769E4 /* Frameworks */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = weterm_iOS;
+			packageProductDependencies = (
+			);
+			productName = weterm_iOS;
+			productReference = 56DB7D8B7B9934F5BA746F35 /* weterm_iOS.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		CF6FCC02F726CF95D6CCB445 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = YES;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+				};
+			};
+			buildConfigurationList = 8C6F265E3CFBB318ECAD8C9E /* Build configuration list for PBXProject "weterm" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				Base,
+				en,
+			);
+			mainGroup = D3CC7C1D1AEB7D986D84C099;
+			minimizedProjectReferenceProxies = 1;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 6497C5F70EB2B4DDD2CDE54F /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				D2908D765C51CA0370E51C38 /* weterm_iOS */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		8567DAAEC973B3D12E693A9A /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				C607D0E1DD5832CA2BC4DDBB /* Assets.xcassets in Resources */,
+				CE2D4ABC26F672332F219E3D /* LaunchScreen.storyboard in Resources */,
+				CEDA32349DFED918DAB05547 /* assets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXShellScriptBuildPhase section */
+		03C51D73B16830C2352E481E /* Build Rust Code */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Build Rust Code";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+				"$(SRCROOT)/Externals/x86_64/${CONFIGURATION}/libapp.a",
+				"$(SRCROOT)/Externals/arm64/${CONFIGURATION}/libapp.a",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "npm run -- tauri ios xcode-script -v --platform ${PLATFORM_DISPLAY_NAME:?} --sdk-root ${SDKROOT:?} --framework-search-paths \"${FRAMEWORK_SEARCH_PATHS:?}\" --header-search-paths \"${HEADER_SEARCH_PATHS:?}\" --gcc-preprocessor-definitions \"${GCC_PREPROCESSOR_DEFINITIONS:-}\" --configuration ${CONFIGURATION:?} ${FORCE_COLOR} ${ARCHS:?}";
+		};
+/* End PBXShellScriptBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		9E1CC74DCEBC555246FA4476 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F011FE37BBE79C2FC7410027 /* main.mm in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		17073F8766C76DEE349AAC26 /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ARCHS = (
+					arm64,
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = weterm_iOS/weterm_iOS.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				INFOPLIST_FILE = weterm_iOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.weterm.ios;
+				PRODUCT_NAME = Weterm;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALID_ARCHS = arm64;
+			};
+			name = release;
+		};
+		89EA040F37D7C6D8D2ECDABE /* release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_NS_ASSERTIONS = NO;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = NO;
+				MTL_FAST_MATH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = release;
+		};
+		A3652AB1BCA787D4F884E514 /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_EMBED_SWIFT_STANDARD_LIBRARIES = YES;
+				ARCHS = (
+					arm64,
+				);
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_ENTITLEMENTS = weterm_iOS/weterm_iOS.entitlements;
+				CODE_SIGN_IDENTITY = "iPhone Developer";
+				ENABLE_BITCODE = NO;
+				"EXCLUDED_ARCHS[sdk=iphoneos*]" = x86_64;
+				FRAMEWORK_SEARCH_PATHS = (
+					"$(inherited)",
+					"\".\"",
+				);
+				INFOPLIST_FILE = weterm_iOS/Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
+				PRODUCT_BUNDLE_IDENTIFIER = com.weterm.ios;
+				PRODUCT_NAME = Weterm;
+				SDKROOT = iphoneos;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VALID_ARCHS = arm64;
+			};
+			name = debug;
+		};
+		ACD9E9E11D7FD870E4EDB2F7 /* debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ALWAYS_SEARCH_USER_PATHS = NO;
+				CLANG_ANALYZER_NONNULL = YES;
+				CLANG_ANALYZER_NUMBER_OBJECT_CONVERSION = YES_AGGRESSIVE;
+				CLANG_CXX_LANGUAGE_STANDARD = "gnu++14";
+				CLANG_CXX_LIBRARY = "libc++";
+				CLANG_ENABLE_MODULES = YES;
+				CLANG_ENABLE_OBJC_ARC = YES;
+				CLANG_ENABLE_OBJC_WEAK = YES;
+				CLANG_WARN_BLOCK_CAPTURE_AUTORELEASING = YES;
+				CLANG_WARN_BOOL_CONVERSION = YES;
+				CLANG_WARN_COMMA = YES;
+				CLANG_WARN_CONSTANT_CONVERSION = YES;
+				CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS = YES;
+				CLANG_WARN_DIRECT_OBJC_ISA_USAGE = YES_ERROR;
+				CLANG_WARN_DOCUMENTATION_COMMENTS = YES;
+				CLANG_WARN_EMPTY_BODY = YES;
+				CLANG_WARN_ENUM_CONVERSION = YES;
+				CLANG_WARN_INFINITE_RECURSION = YES;
+				CLANG_WARN_INT_CONVERSION = YES;
+				CLANG_WARN_NON_LITERAL_NULL_CONVERSION = YES;
+				CLANG_WARN_OBJC_IMPLICIT_RETAIN_SELF = YES;
+				CLANG_WARN_OBJC_LITERAL_CONVERSION = YES;
+				CLANG_WARN_OBJC_ROOT_CLASS = YES_ERROR;
+				CLANG_WARN_QUOTED_INCLUDE_IN_FRAMEWORK_HEADER = YES;
+				CLANG_WARN_RANGE_LOOP_ANALYSIS = YES;
+				CLANG_WARN_STRICT_PROTOTYPES = YES;
+				CLANG_WARN_SUSPICIOUS_MOVE = YES;
+				CLANG_WARN_UNGUARDED_AVAILABILITY = YES_AGGRESSIVE;
+				CLANG_WARN_UNREACHABLE_CODE = YES;
+				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
+				COPY_PHASE_STRIP = NO;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_STRICT_OBJC_MSGSEND = YES;
+				ENABLE_TESTABILITY = YES;
+				GCC_C_LANGUAGE_STANDARD = gnu11;
+				GCC_DYNAMIC_NO_PIC = NO;
+				GCC_NO_COMMON_BLOCKS = YES;
+				GCC_OPTIMIZATION_LEVEL = 0;
+				GCC_PREPROCESSOR_DEFINITIONS = (
+					"$(inherited)",
+					"DEBUG=1",
+				);
+				GCC_WARN_64_TO_32_BIT_CONVERSION = YES;
+				GCC_WARN_ABOUT_RETURN_TYPE = YES_ERROR;
+				GCC_WARN_UNDECLARED_SELECTOR = YES;
+				GCC_WARN_UNINITIALIZED_AUTOS = YES_AGGRESSIVE;
+				GCC_WARN_UNUSED_FUNCTION = YES;
+				GCC_WARN_UNUSED_VARIABLE = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 14.0;
+				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
+				MTL_FAST_MATH = YES;
+				ONLY_ACTIVE_ARCH = YES;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SDKROOT = iphoneos;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = DEBUG;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = debug;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		502CE28D47D53BA85F8C1293 /* Build configuration list for PBXNativeTarget "weterm_iOS" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A3652AB1BCA787D4F884E514 /* debug */,
+				17073F8766C76DEE349AAC26 /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+		8C6F265E3CFBB318ECAD8C9E /* Build configuration list for PBXProject "weterm" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				ACD9E9E11D7FD870E4EDB2F7 /* debug */,
+				89EA040F37D7C6D8D2ECDABE /* release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = debug;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = CF6FCC02F726CF95D6CCB445 /* Project object */;
+}

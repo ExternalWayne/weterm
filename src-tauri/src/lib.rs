@@ -1,4 +1,6 @@
 mod file_ops;
+#[cfg(target_os = "ios")]
+mod ios_keychain;
 mod sftp_manager;
 mod ssh_manager;
 #[cfg(target_os = "windows")]
@@ -261,12 +263,12 @@ struct TransferItemData {
 const KEYCHAIN_CLI: &str = "/usr/bin/security";
 #[cfg(target_os = "macos")]
 const KEYCHAIN_SERVICE: &str = "com.weterm.ssh";
-#[cfg(target_os = "macos")]
+#[cfg(any(target_os = "macos", target_os = "ios"))]
 const KEYCHAIN_SERVICE_V2: &str = "com.weterm.ssh.v2";
 #[cfg(target_os = "macos")]
 const KEYCHAIN_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[cfg(any(target_os = "macos", test))]
+#[cfg(any(target_os = "macos", target_os = "ios", test))]
 fn keychain_account(username: &str, host: &str, port: u16) -> String {
     format!("{}@[{}]:{}", username, host, port)
 }
@@ -556,6 +558,21 @@ fn delete_from_keychain(username: &str, host: &str, port: u16) -> Result<(), Str
     Ok(())
 }
 
+#[cfg(target_os = "ios")]
+fn save_to_keychain(username: &str, host: &str, port: u16, password: &str) -> Result<(), String> {
+    ios_keychain::save(KEYCHAIN_SERVICE_V2, &keychain_account(username, host, port), password)
+}
+
+#[cfg(target_os = "ios")]
+fn get_from_keychain(username: &str, host: &str, port: u16) -> Result<String, String> {
+    ios_keychain::get(KEYCHAIN_SERVICE_V2, &keychain_account(username, host, port))
+}
+
+#[cfg(target_os = "ios")]
+fn delete_from_keychain(username: &str, host: &str, port: u16) -> Result<(), String> {
+    ios_keychain::delete(KEYCHAIN_SERVICE_V2, &keychain_account(username, host, port))
+}
+
 /// Canonical home directory. Windows prefers USERPROFILE because tools such
 /// as Git Bash may export a POSIX-style HOME; macOS keeps HOME first.
 fn home_dir() -> Option<String> {
@@ -578,6 +595,14 @@ fn data_dir() -> Result<std::path::PathBuf, String> {
         return Ok(path.into());
     }
     let home = home_dir().ok_or("No HOME")?;
+    #[cfg(target_os = "ios")]
+    {
+        // iOS apps are sandboxed; keep state under Application Support rather
+        // than a hidden directory in the container root.
+        return Ok(std::path::Path::new(&home)
+            .join("Library/Application Support/Weterm"));
+    }
+    #[cfg(not(target_os = "ios"))]
     Ok(std::path::Path::new(&home).join(".weterm"))
 }
 
@@ -2639,7 +2664,12 @@ fn reveal(p: &std::path::Path) -> Result<(), String> {
         }
         Ok(())
     }
-    #[cfg(not(any(target_os = "macos", target_os = "windows")))]
+    #[cfg(target_os = "ios")]
+    {
+        let _ = p;
+        Err("Open the Files app to view downloaded files on iPhone".into())
+    }
+    #[cfg(not(any(target_os = "macos", target_os = "windows", target_os = "ios")))]
     {
         std::process::Command::new("xdg-open")
             .arg(p.to_string_lossy().as_ref())
@@ -2672,7 +2702,13 @@ async fn get_default_local_dir() -> Result<String, String> {
         {
             Ok(home)
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(target_os = "ios")]
+        {
+            let documents = std::path::Path::new(&home).join("Documents");
+            let _ = std::fs::create_dir_all(&documents);
+            Ok(documents.to_string_lossy().into_owned())
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "ios")))]
         {
             Ok(std::path::Path::new(&home)
                 .join("Desktop")
@@ -2734,6 +2770,57 @@ async fn local_read_file(path: String) -> Result<String, String> {
     async_runtime::spawn_blocking(move || {
         let expanded = resolve_tilde(&path);
         file_ops::read_text(std::path::Path::new(&expanded))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Copy a file chosen through the system picker (for example an SSH private
+/// key on iOS, where picker results can live in a purgeable cache directory)
+/// into the app's data folder and return the durable path.
+#[tauri::command]
+async fn import_key_file(source: String, name: String) -> Result<String, String> {
+    async_runtime::spawn_blocking(move || {
+        let data = std::fs::read(&source)
+            .map_err(|e| format!("Cannot read selected key file: {e}"))?;
+        let dir = data_dir()?.join("keys");
+        std::fs::create_dir_all(&dir)
+            .map_err(|e| format!("Cannot create keys folder: {e}"))?;
+        let raw_name = std::path::Path::new(&name)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "." && *s != "..")
+            .unwrap_or("id_key");
+        let base = std::path::Path::new(raw_name);
+        let stem = base.file_stem().and_then(|s| s.to_str()).unwrap_or("id_key");
+        let ext = base.extension().and_then(|s| s.to_str());
+        for index in 1..=1000u32 {
+            let candidate_name = if index == 1 {
+                raw_name.to_string()
+            } else if let Some(ext) = ext {
+                format!("{stem}-{index}.{ext}")
+            } else {
+                format!("{stem}-{index}")
+            };
+            let target = dir.join(&candidate_name);
+            if target.exists() {
+                if std::fs::read(&target).map(|existing| existing == data).unwrap_or(false) {
+                    return Ok(target.to_string_lossy().into_owned());
+                }
+                continue;
+            }
+            std::fs::write(&target, &data)
+                .map_err(|e| format!("Cannot store key file: {e}"))?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
+                    .map_err(|e| format!("Cannot protect key file permissions: {e}"))?;
+            }
+            return Ok(target.to_string_lossy().into_owned());
+        }
+        Err("Too many key files with the same name".into())
     })
     .await
     .map_err(|e| e.to_string())?
@@ -3117,8 +3204,13 @@ mod native_file_promise_tests {
     }
 }
 
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+
+    // Menus and the desktop window-close guard only exist on desktop targets.
+    #[cfg(desktop)]
+    let builder = builder
         .menu(|app| {
             use tauri::menu::Menu;
             #[cfg(target_os = "macos")]
@@ -3168,7 +3260,9 @@ pub fn run() {
                     let _ = window.close();
                 }
             }
-        })
+        });
+
+    builder
         .plugin(tauri_plugin_shell::init())
         .plugin(tauri_plugin_dialog::init())
         .manage(Arc::new(AppState {
@@ -3213,6 +3307,7 @@ pub fn run() {
             local_create_dir,
             local_rename,
             local_read_file,
+            import_key_file,
             save_connections,
             load_connections,
             cancel_transfer,
@@ -3246,12 +3341,15 @@ pub fn run() {
         .expect("error building Weterm")
         .run(|app, event| {
             // Route menu Quit / Cmd+Q through the same unsaved-work guard as window close.
+            #[cfg(desktop)]
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
                 if let Some(window) = app.get_webview_window("main") {
                     api.prevent_exit();
                     let _ = window.close();
                 }
             }
+            #[cfg(mobile)]
+            let _ = (app, event);
         });
 }
 
