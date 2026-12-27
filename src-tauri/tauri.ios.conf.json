@@ -1,3 +1,8 @@
 {
-  "identifier": "com.weterm.ios"
+  "identifier": "com.weterm.ios",
+  "bundle": {
+    "iOS": {
+      "minimumSystemVersion": "15.0"
+    }
+  }
 }
