@@ -45,12 +45,10 @@ jobs:
           exec > /tmp/ios-smoke.log 2>&1
           fail() {
             status=$?
-            python3 -c "import urllib.parse; lines = open('/tmp/ios-smoke.log', errors='replace').read().splitlines()[-25:]; print('::error::' + urllib.parse.quote('\n'.join(lines), safe=''))" >&3
+            python3 -c "import urllib.parse; text = open('/tmp/ios-smoke.log', errors='replace').read(); print('::error::' + urllib.parse.quote(text[-2800:], safe=''))" >&3
             exit $status
           }
           trap fail ERR
-          set -x
-          xcrun simctl list devices available | head -n 30
           APP=$(find src-tauri/gen/apple -type d -name "Weterm.app" | head -n 1)
           echo "App bundle: $APP"
           test -n "$APP"
@@ -59,7 +57,21 @@ jobs:
           xcrun simctl boot "$UDID" || true
           xcrun simctl bootstatus "$UDID" -b
           xcrun simctl install "$UDID" "$APP"
-          xcrun simctl launch "$UDID" com.weterm.ios
+          if ! xcrun simctl launch "$UDID" com.weterm.ios; then
+            echo "--- app bundle ---"
+            ls -la "$APP"
+            plutil -p "$APP/Info.plist"
+            file "$APP/Weterm" || true
+            codesign -dv --verbose=2 "$APP" 2>&1 | head -n 20 || true
+            echo "--- simulator logs ---"
+            xcrun simctl spawn "$UDID" log show --last 90s --style compact --predicate 'process == "SpringBoard" OR process == "runningboardd" OR process == "Weterm" OR eventMessage CONTAINS "com.weterm.ios"' 2>&1 | tail -n 60 || true
+            echo "--- crash reports ---"
+            find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/"$UDID" -name "*.ips" -mmin -5 2>/dev/null | head -n 5 || true
+            for f in $(find ~/Library/Logs/DiagnosticReports ~/Library/Developer/CoreSimulator/Devices/"$UDID" -name "*Weterm*.ips" -mmin -5 2>/dev/null | head -n 1); do
+              head -c 2000 "$f"
+            done
+            exit 4
+          fi
           sleep 8
           xcrun simctl spawn "$UDID" launchctl list | grep -q "com.weterm.ios" && echo "App is running"
           cat /tmp/ios-smoke.log >&3
