@@ -55,6 +55,8 @@ targets:
         CFBundleVersion: "1.1.5"
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: true
     entitlements:
       path: weterm_iOS/weterm_iOS.entitlements
     scheme:
