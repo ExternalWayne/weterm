@@ -21,4 +21,12 @@ jobs:
       - name: Install frontend dependencies
         run: npm install
       - name: Build iOS simulator app (unsigned)
-        run: npx tauri ios build --no-sign --debug --target aarch64-sim --ci
+        run: |
+          set -o pipefail
+          npx tauri ios build --no-sign --debug --target aarch64-sim --ci 2>&1 | tee /tmp/ios-build.log || {
+            status=$?
+            tail -n 80 /tmp/ios-build.log | while IFS= read -r line; do
+              printf '::error::%s\n' "${line//%/%25}"
+            done
+            exit $status
+          }
