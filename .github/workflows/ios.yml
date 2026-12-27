@@ -41,10 +41,11 @@ jobs:
       - name: Smoke test on iOS Simulator
         run: |
           set -e
+          exec 3>&2
           exec > /tmp/ios-smoke.log 2>&1
           fail() {
             status=$?
-            python3 -c "import urllib.parse; lines = open('/tmp/ios-smoke.log', errors='replace').read().splitlines()[-25:]; print('::error::' + urllib.parse.quote('\n'.join(lines), safe=''))" >&2
+            python3 -c "import urllib.parse; lines = open('/tmp/ios-smoke.log', errors='replace').read().splitlines()[-25:]; print('::error::' + urllib.parse.quote('\n'.join(lines), safe=''))" >&3
             exit $status
           }
           trap fail ERR
@@ -61,4 +62,4 @@ jobs:
           xcrun simctl launch "$UDID" com.weterm.ios
           sleep 8
           xcrun simctl spawn "$UDID" launchctl list | grep -q "com.weterm.ios" && echo "App is running"
-          cat /tmp/ios-smoke.log >&2
+          cat /tmp/ios-smoke.log >&3
