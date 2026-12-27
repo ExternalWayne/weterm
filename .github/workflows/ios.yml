@@ -25,7 +25,13 @@ jobs:
           set -o pipefail
           npx tauri ios build --no-sign --debug --target aarch64-sim --ci 2>&1 | tee /tmp/ios-build.log || {
             status=$?
-            tail -n 80 /tmp/ios-build.log | while IFS= read -r line; do
+            {
+              echo "### iOS simulator build failed (last 200 lines)"
+              echo '```'
+              tail -n 200 /tmp/ios-build.log
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            grep -nE "error(\[|:)|failed|Error|panicked" /tmp/ios-build.log | tail -n 10 | while IFS= read -r line; do
               printf '::error::%s\n' "${line//%/%25}"
             done
             exit $status
