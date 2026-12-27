@@ -31,8 +31,11 @@ jobs:
               tail -n 200 /tmp/ios-build.log
               echo '```'
             } >> "$GITHUB_STEP_SUMMARY"
-            grep -nE "error(\[|:)|failed|Error|panicked" /tmp/ios-build.log | tail -n 10 | while IFS= read -r line; do
-              printf '::error::%s\n' "${line//%/%25}"
-            done
+            python3 - <<'PY'
+import urllib.parse
+lines = open('/tmp/ios-build.log', errors='replace').read().splitlines()[-120:]
+msg = urllib.parse.quote('\n'.join(lines), safe='')
+print(f'::error::{msg}')
+PY
             exit $status
           }
