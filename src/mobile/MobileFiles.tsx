@@ -7,7 +7,7 @@ import {
 } from "lucide-react";
 import type { FileEntry } from "../types";
 import { hasParentRow, uniqueFileName, validateFileName, validateLocalFileName } from "../logic";
-import { joinLocalPath, pathBaseName } from "../platform";
+import { fileUriToPath, joinLocalPath, pathBaseName } from "../platform";
 import { showToast } from "../toastStore";
 import FileItemIcon from "../components/FileItemIcon";
 import FileEditor from "../components/FileEditor";
@@ -164,13 +164,16 @@ export default function MobileFiles({ sessionId, homePath, startTransfer }: Prop
     if (mode !== "remote" || !currentPath) return;
     try {
       const result = await open({ multiple: true, title: "Choose files to upload" });
-      const picked = Array.isArray(result) ? result : result ? [result] : [];
+      const picked = (Array.isArray(result) ? result : result ? [result] : [])
+        .filter((item): item is string => typeof item === "string" && item.length > 0)
+        .map(fileUriToPath);
       if (picked.length === 0) return;
       const existing = await invoke<FileEntry[]>("sftp_list_files", { id: sessionId, path: currentPath }).catch(() => entries);
       const names = new Set(existing.map(f => f.name));
       for (const localPathPicked of picked) {
         const base = pathBaseName(localPathPicked) || localPathPicked;
         const safeName = uniqueFileName(base, names);
+        names.add(safeName);
         const dst = joinRemote(currentPath, safeName);
         const tid = crypto.randomUUID();
         const item = {

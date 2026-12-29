@@ -82,6 +82,11 @@ test('file URIs decode to native local paths', () => {
   assert.equal(fileUriToPath('file://localhost/Users/w/a.txt'), '/Users/w/a.txt');
   assert.equal(fileUriToPath('file:///C:/Users/w/a.txt'), 'C:/Users/w/a.txt');
   assert.equal(fileUriToPath('file:///C:/Users/w/a%20b.txt'), 'C:/Users/w/a b.txt');
+  // iOS document picker returns percent-encoded file URLs for picked files.
+  assert.equal(
+    fileUriToPath('file:///private/var/mobile/Containers/Data/Application/ABC/tmp/My%20Key.pem'),
+    '/private/var/mobile/Containers/Data/Application/ABC/tmp/My Key.pem',
+  );
 });
 
 test('windows path detection accepts drives and backslashes', () => {

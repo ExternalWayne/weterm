@@ -6,7 +6,7 @@ import {
 } from "lucide-react";
 import type { SavedConnection } from "../types";
 import { normalizeHost, validateConnection } from "../logic";
-import { pathBaseName } from "../platform";
+import { fileUriToPath, pathBaseName } from "../platform";
 import { showToast } from "../toastStore";
 import type { ConnectFormValues, MobileSessionInfo } from "./types";
 
@@ -98,17 +98,19 @@ export default function MobileHome({
       const result = await open({ multiple: false, title: "Choose private key" });
       const picked = Array.isArray(result) ? result[0] : result;
       if (typeof picked !== "string" || !picked) return;
+      // iOS pickers return file:// URLs; desktop pickers return plain paths.
+      const pickedPath = fileUriToPath(picked);
       // Pickers on iOS hand back a copy in a purgeable cache folder; import
       // the key into app storage so saved connections keep working.
       try {
         const stored = await invoke<string>("import_key_file", {
-          source: picked,
-          name: pathBaseName(picked) || "id_key",
+          source: pickedPath,
+          name: pathBaseName(pickedPath) || "id_key",
         });
         update("keyPath", stored);
       } catch (e) {
         showToast(`Could not import key file: ${e}`);
-        update("keyPath", picked);
+        update("keyPath", pickedPath);
       }
     } catch (e) {
       showToast(`Could not open file picker: ${e}`);
@@ -409,8 +411,10 @@ export default function MobileHome({
               </label>
             )}
 
-            {editing?.hasKeychainSecret && form.authType !== "key" && (
-              <p className="m-field-hint">Leave the password blank to keep the saved Keychain password.</p>
+            {editing?.hasKeychainSecret && (
+              <p className="m-field-hint">
+                Leave the {form.authType === "key" ? "passphrase" : "password"} blank to keep the saved Keychain {form.authType === "key" ? "passphrase" : "password"}.
+              </p>
             )}
             <p className="m-field-hint">Passwords are stored in the iOS Keychain. Host keys are pinned after you confirm their fingerprint.</p>
 

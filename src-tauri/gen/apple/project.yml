@@ -55,6 +55,7 @@ targets:
         CFBundleVersion: "1.1.5"
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
+        NSLocalNetworkUsageDescription: Weterm connects to SSH and SFTP servers on your local network.
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
     entitlements:
