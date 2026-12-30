@@ -1,30 +1,44 @@
-> 1.1.0: [Audit and limitations](AUDIT-1.1.0.md) | [Regression tests](tests/README.md) | [Release notes](releases/NOTES-1.1.0.md)
-> Releases: [Apple Silicon DMG](releases/Weterm_1.1.5_aarch64.dmg) · [Intel DMG](releases/Weterm_1.1.5_x86_64.dmg) · [SHA-256](releases/SHA256SUMS-1.1.5.txt) · [Release notes](releases/NOTES-1.1.5.md). Ad-hoc signed; not notarized. No universal DMG in this release.
-
-# Weterm — SSH/SFTP Client for macOS & Windows
-
 <p align="center">
-  <img src="public/weterm-blink.gif" width="64" />
+  <img src="public/weterm-blink.gif" width="64" alt="WeTerm" />
 </p>
 
-<p align="center">
-  <strong>Weterm — macOS / Windows 平台现代化 SSH/SFTP 客户端</strong><br/>
-  <strong>Weterm — A Modern SSH/SFTP Client for macOS &amp; Windows</strong>
-</p>
+# WeTerm · SSH & SFTP for macOS, Windows and iOS
 
-<p align="center">
-  Version 1.1.5 · Νείλος (Nile) · © 2025 Benz lau · weterm@foxmail.com
-</p>
+**用 iPhone 访问内网服务器。** 在 Mac 上保存 SSH 地址，打开手机连接，在 iPhone 上扫码。离开局域网后，只要 Mac 保持在线、唤醒并运行 WeTerm，就能从手机打开终端或传输文件。也可以从手机直接连接可达的 SSH 服务器。
 
----
+**Reach private servers from your iPhone.** Pair with an awake Mac running WeTerm to use its saved SSH addresses over a direct or relayed connection. You can also connect from the phone directly. On desktop, keep terminal tabs, SFTP transfers and remote editing in one window.
 
-> ⚠️ **测试状态 / Testing Status**  
-> 本软件目前仅在 **Apple Silicon (M 系列芯片)** 设备上测试通过。Intel 版本和通用版本尚未经过测试。  
-> This software has only been tested on **Apple Silicon (M-series)** devices. Intel and Universal builds are untested.
+[下载 v1.2.0 · Downloads](https://github.com/ExternalWayne/weterm/releases/tag/v1.2.0) · [配对指南 · Pairing](#mac-link) · [功能对照 · Features](FEATURES.md) · [更新说明 · Release notes](releases/NOTES-1.2.0.md) · [测试范围 · Verification](AUDIT-1.2.0.md)
 
-> 📧 **反馈 / Feedback:** weterm@foxmail.com
+## 安装说明 / Installation
 
----
+| 平台 / Platform | 下载 / Download | 使用说明 / Requirements |
+| --- | --- | --- |
+| macOS 12+ | [Universal DMG](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_macOS_universal.dmg) | Apple Silicon 与 Intel 共用。打开磁盘映像，将 Weterm.app 拖入「应用程序」。 / Drag Weterm.app to Applications. |
+| Windows 10/11 x64 | [NSIS 安装程序 · Installer](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_x64-setup.exe) | 运行安装程序，按提示完成安装。 / Run the installer and follow the prompts. |
+| iPhone · iOS 15+ | [未签名 IPA · Unsigned](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_iOS_arm64_unsigned.ipa) | 真机 arm64 构建，需要签名及描述文件，无法直接点开安装。 / Requires signing and provisioning before installation. |
+| iOS Simulator | [arm64 模拟器 ZIP](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_iOS_simulator_arm64.zip) | Apple Silicon Mac 和 Xcode，仅限模拟器。 / For Simulator on an Apple Silicon Mac with Xcode. |
+| 源码 / Source | [完整项目 ZIP](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_source.zip) | 包含前端、Rust、Xcode 工程、依赖锁文件和测试。 / Includes the frontend, Rust backend, Xcode project, lockfiles and tests. |
+
+**下载校验 / Verify your download** · [SHA-256 校验清单](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/SHA256SUMS-1.2.0.txt)
+
+在下载目录运行对应命令，将输出与清单中同名文件的摘要比对。
+
+Run the command for the file you downloaded and compare the result with its entry in the checksum list.
+
+```sh
+# macOS
+shasum -a 256 Weterm_1.2.0_macOS_universal.dmg
+```
+
+```powershell
+# Windows PowerShell
+Get-FileHash .\Weterm_1.2.0_x64-setup.exe -Algorithm SHA256
+```
+
+- **macOS** 应用已在本地签名，未经 Apple Developer ID 签名和公证。系统可能提示无法验证开发者。请先核对来源和校验值。 / The app is ad-hoc signed and has no Apple notarization. Verify the source and digest before opening.
+- **iPhone** 从源码运行时，请在 Xcode 中为 `weterm_iOS` 选择自己的开发团队和可用的 Bundle ID。发行附件不含签名证书、私钥或描述文件。 / To run from source, configure your development team and an available bundle identifier for `weterm_iOS` in Xcode. No developer credentials are included.
+- **模拟器 / Simulator** 在 Xcode 启动一台 iPhone 模拟器，解压模拟器 ZIP，把 `Weterm.app` 拖入模拟器。可粘贴配对码。 / Boot an iPhone simulator, unzip the simulator build and drag `Weterm.app` into it. Paste the pairing code to connect.
 
 ## 目录 / Table of Contents
 
@@ -39,53 +53,10 @@
 9. [记事本 / Notepad](#记事本--notepad)
 10. [文件编辑器 / File Editor](#文件编辑器--file-editor)
 11. [会话录制与回放 / Session Recording & Replay](#会话录制与回放--session-recording--replay)
-12. [设置 / Settings](#设置--settings)
+12. [设置 / Settings](#设置--settings) · [iPhone 通过 Mac 连接 / Pair with a Mac](#mac-link)
 13. [快捷键 / Keyboard Shortcuts](#快捷键--keyboard-shortcuts)
 14. [技术架构 / Technical Architecture](#技术架构--technical-architecture)
 15. [开发者指南 / Developer Guide](#开发者指南--developer-guide)
-
----
-
-## 安装说明 / Installation
-
-### 下载版本 / Download Versions
-
-| 版本 / Version | 适用芯片 / Architecture | 大小 / Size | 说明 / Notes |
-|---|---|---|---|
-| `Weterm_1.1.5_aarch64.dmg` | Apple Silicon (M1/M2/M3/M4) | 10 MB | 原生 ARM64 / Native ARM64 |
-| `Weterm_1.1.5_x86_64.dmg` | Intel Mac | 10 MB | 原生 Intel / Native Intel |
-
-### 系统要求 / System Requirements
-
-* macOS 12.0 或更高版本 / macOS 12.0 or later
-* 需要网络连接以进行 SSH 通信 / Network connection required for SSH communication
-
-### ⚠️ 测试状态 / Testing Status
-
-> **注意：本软件目前仅在 Apple Silicon (M 系列芯片) 设备上进行了测试。**
-> **Note: This software has only been tested on Apple Silicon (M-series) devices.**
->
-> Intel 芯片版本和通用版本**尚未经过测试**，可能存在兼容性问题。
-> The Intel and Universal builds have **NOT been tested** and may have compatibility issues.
->
-> 如您在 Intel Mac 上使用，欢迎反馈运行情况。
-> If you are using an Intel Mac, feedback on your experience is welcome.
-
-### 安装步骤 / Installation Steps
-
-1. 下载对应架构的 DMG 文件 / Download the DMG file for your architecture
-2. 双击挂载 DMG / Double-click to mount the DMG
-3. 将 Weterm.app 拖入 Applications 文件夹 / Drag Weterm.app to the Applications folder
-4. 首次打开时，如遇安全提示，请前往「系统设置 → 隐私与安全性」允许打开 / On first launch, if blocked, go to System Settings → Privacy & Security to allow
-
-### 无法打开 / Cannot Open
-
-> 如遇到「无法打开 Weterm」或「已损坏，无法打开」提示，可在终端执行以下命令后重新打开：
-> If you see "Weterm cannot be opened" or "is damaged and can't be opened", run this in Terminal and try again:
->
-> ```bash
-> xattr -d com.apple.quarantine /Applications/Weterm.app
-> ```
 
 ---
 
@@ -93,15 +64,23 @@
 
 ### 概览 / Overview
 
-Weterm 是一款受 MobaXterm 启发的 macOS SSH/SFTP 客户端，基于 Tauri v2 构建，融合原生性能与 Web 技术的灵活性。
-Weterm is a MobaXterm-inspired macOS SSH/SFTP client built with Tauri v2, blending native performance with web technology flexibility.
+| 平台 / Platform | 功能 / What you can do |
+| --- | --- |
+| macOS · Windows | 多标签 SSH、SFTP 双面板、拖放传输、远程编辑、命令与会话录制。 / Terminal tabs, dual-pane SFTP, drag-and-drop, remote editing, commands and session recording. |
+| iPhone | 多会话终端、SSH 指纹确认、文件及文件夹传输、任务进度。 / Multiple sessions, SSH fingerprint verification, file and folder transfers, and progress tracking. |
+| Mac + iPhone | 扫码配对、已保存地址授权、P2P 优先与中继回退、路径和往返延迟。 / QR pairing, saved destinations, direct-first networking with relay fallback and live RTT. |
+
+下文菜单和快捷键主要适用于桌面端。Windows 支持独立 SSH 和 SFTP，手机配对的电脑端仅支持 Mac。
+
+The following menus and shortcuts describe the desktop app. Windows supports standalone SSH and SFTP. Pairing requires a Mac.
 
 **支持的认证方式 / Supported Authentication Methods:**
 * 密码认证 / Password authentication
 * SSH 密钥认证 / SSH key authentication
-* SSH Agent 认证 / SSH Agent authentication
+* 桌面版支持 SSH Agent / SSH agent on desktop
 
-**密码存储 / Password Storage:**
+**密码存储 / Password Storage**
+* iOS 使用系统钥匙串保存本机凭据。通过 Mac 连接时仍在手机上完成认证。 / iOS uses Keychain. SSH authentication stays on the phone when connecting through a Mac.
 * macOS：密码安全存储在钥匙串，经 `/usr/bin/security` CLI 写入 `com.weterm.ssh.v2` 条目，ACL 稳定不随应用升级变化 / macOS: passwords are stored in Keychain via the `/usr/bin/security` CLI into `com.weterm.ssh.v2` items with a stable ACL that survives app upgrades
 * Windows：密码安全存储在凭据管理器（Credential Manager，CredWriteW/CredReadW），按机器持久化，升级后保留 / Windows: passwords are stored in Windows Credential Manager (CredWriteW/CredReadW), persisted per machine and preserved across upgrades
 
@@ -119,8 +98,8 @@ Weterm is a MobaXterm-inspired macOS SSH/SFTP client built with Tauri v2, blendi
 Click the `+` button in the top bar, fill in host, port, username, and authentication method to establish a new SSH connection.
 
 ### 连接历史 / Connection History
-所有成功连接的服务器自动保存在历史记录中。双击历史记录项即可快速重新连接。
-All successfully connected servers are automatically saved in history. Double-click a history entry to quickly reconnect.
+成功直连的服务器会保存在本机历史记录中。经 Mac 访问的地址单独列出，手机不会把它们自动存成直连记录。
+Successful direct connections appear in local history. The iPhone keeps targets shared by a Mac separate from direct connections.
 
 ### 编辑已保存的连接 / Edit Saved Connections
 每条历史记录右侧有 **✐ 编辑** 按钮，可以修改：
@@ -132,7 +111,7 @@ Each history entry has an **✐ Edit** button on the right to modify:
 * **端口** — 修改 SSH 端口 / **Port** — Change SSH port
 * **用户名** — 修改登录用户 / **Username** — Change login user
 * **认证方式** — 在密码/密钥/Agent 之间切换 / **Auth Type** — Switch between password/key/agent
-* **密码** — 更新钥匙串中的密码（留空则保留原密码） / **Password** — Update keychain password (leave blank to keep existing)
+* **密码** — 只有账号、地址、端口、认证方式及私钥路径未变时，留空才会保留原凭据。 / **Password** — A blank field keeps a saved secret only for the same user, host, port, authentication method and private key.
 
 ### 删除连接 / Delete Connection
 每条历史记录右侧有 **✕ 删除** 按钮，确认后删除该连接及关联的钥匙串密码。
@@ -478,6 +457,45 @@ The toolbar wraps automatically when the panel is narrow.
 点击左上角 Weterm 图标 → **⚙ Settings** 打开设置面板。
 Click the Weterm icon in the top-left corner → **⚙ Settings** to open the Settings panel.
 
+<a id="mac-link"></a>
+
+### 通过 Mac 连接内网 SSH / Connect through a Mac
+
+1. 在内网 Mac 上用 WeTerm 直连并保存服务器。只共享已保存的 IPv4 或 IPv6 地址及其 SSH 端口。域名不会共享，同一个地址和端口的多个账号只显示一次。
+2. 在 Mac 的 **Settings → 手机连接** 中检查共享数量，选择连接模式，再点击 **生成配对二维码**。新码以 `WT2.` 开头，包含设备编号、Mac 的候选网络地址、连接策略和一次性邀请码。5 分钟内有效，请勿转发。扫码前请保持配对页打开，关闭会取消尚未使用的邀请码。
+3. 在 iPhone 的 **通过 Mac 连接 → 扫码连接电脑** 中扫码或粘贴配对码。核对电脑编号、模式和中继地址后确认。每台 Mac 同时配对一部手机。新版本可读取旧版 `WT1.` 配对码和已有配对记录。扫描新版二维码前请更新手机端。
+4. 选择带电脑图标的地址，输入手机端的 SSH 登录信息，并与管理员核对主机指纹。手机会按 Mac 分别保存信任记录，不会下载 Mac 的密码或私钥。
+
+Mac 需保持唤醒、联网、打开 WeTerm 且开启共享。绿色电脑图标表示最近一次检查收到了 SSH 服务标识，仍需登录成功才能使用。灰色图标和 **断开** 表示 Mac 或目标 SSH 服务不可达。回到首页会自动刷新，也可点 **刷新**。离线时保留最近的地址列表，不会自动尝试手机所在网络的同名地址。
+
+在 Mac 暂停共享会断开中转会话，恢复后无需重新配对。删除同一 IP 和端口的最后一条保存记录会撤销该地址。换手机或丢失设备时，请在 Mac 上 **解除配对**。在手机上解除配对会清除本机记录，Mac 上仍须解除旧配对。
+
+#### 连接模式和延迟
+
+共享默认关闭。在生成配对码之前选择模式。
+
+| 模式 | iPhone 与 Mac 的连接方式 |
+| --- | --- |
+| **智能连接**（默认） | iroh 优先选择可用的 P2P 路径。使用 n0 发现服务和公共测试中继协助建连。网络不允许直连时自动通过中继传输加密数据，直连恢复后可自动切回。 |
+| **仅直连** | 只使用配对码中的 Mac IPv4 / IPv6 地址，不注册中继或使用公共发现。适合同一局域网或两端 IP 可达的网络。严格 NAT、防火墙、UDP 不通或地址变化可能导致断开。 |
+| **自定义中继** | 直连优先。仅使用指定的 iroh 中继，停用 n0 公共发现。每行一个 HTTPS 根地址，最多三个，例如 `https://relay.example.com`。不要填写用户名、密码、路径或查询参数。 |
+
+- 新码包含有效直连地址时，iPhone 在配对确认页和 **管理配对** 中可以选择 **仅直连**，也可以恢复 Mac 授权的原模式。改变手机策略会关闭当前经 Mac 的会话并重建链路。Mac 指定仅直连时，手机不能启用中继。要更换 Mac 的模式、中继列表或更新失效的直连地址，在两端解除配对后重新扫码。
+- 手机首页、管理配对页、会话顶栏和 Mac 设置显示当前承载数据的路径。**P2P 直连** 和 **中继连接** 后的数字是 iPhone 与 Mac 之间 QUIC 路径的估算往返时间，不含 Mac 到目标 SSH 服务的延迟。同一台 Mac 的目标共用该链路。没有有效测量时显示检测状态，断开时清除延迟。
+- [公共中继](https://docs.iroh.computer/concepts/relays)用于开发和测试，有限速且不保证在线率。中继能看到设备标识、网络地址和流量大小，无法读取端到端加密的内容。自建中继暂时离线时，仍可尝试通过可达的 IP 配对和连接。中继不可用且无法直连时，手机会显示断开。
+- 当前版本不收费。原生层为后续自营中继预留[订阅和买断授权接口](src-tauri/src/desktop_link/relay_access.rs)，不包含支付、购买恢复或线上授权服务。自建中继和直连均可独立使用。
+
+**Pairing on iPhone**
+
+1. Save the SSH server on your Mac by its IPv4 or IPv6 address. Only saved IP and port pairs are shared. Hostnames, usernames, passwords and private keys stay on the Mac.
+2. Choose **Settings → 手机连接** and select a mode. **Smart** prefers P2P and can fall back to a public test relay. **Direct only** disables relays and public discovery. **Custom relays** permits up to three specified HTTPS iroh relay URLs alongside direct connections.
+3. Click **生成配对二维码** and keep the settings page open. On your iPhone, open **通过 Mac 连接 → 扫码连接电脑**, scan the QR code or paste the single-use code within five minutes, then check the Mac ID and relay details. Keep the code private.
+4. Tap a computer icon, enter your SSH credentials and verify the server fingerprint. Green means the last check reached an SSH service. Gray **断开** indicates an unavailable Mac or SSH service. The phone shows the active path and its estimated round-trip time to the Mac. The separate Mac-to-server hop is excluded.
+
+Keep the Mac awake and sharing enabled. The phone can restrict the link to direct connections. Changing the phone's mode ends existing sessions through that Mac. Pause sharing to disconnect immediately or remove the last saved entry for an IP and port to revoke that destination. Each Mac pairs with one phone at a time. Revoke a lost phone on the Mac using **解除配对**.
+
+The public relay is for testing. For sustained use, choose a reachable direct path or provide your own iroh relay. WeTerm 1.2.0 includes no subscription or purchase requirement.
+
 ### 外观设置 / Appearance
 
 | 设置 / Setting | 说明 / Description |
@@ -520,11 +538,12 @@ Click the Weterm icon in the top-left corner → **⚙ Settings** to open the Se
 
 | 层 / Layer | 技术 / Technology | 说明 / Notes |
 |---|---|---|
-| **桌面框架 / Desktop Framework** | Tauri v2 | Rust 后端 + WebView 前端 / Rust backend + WebView frontend |
+| **应用框架 / App Framework** | Tauri v2 | Rust 后端 + WebView 前端 / Rust backend + WebView frontend |
 | **前端 / Frontend** | React 19 + TypeScript + Vite | 现代化组件式 UI / Modern component-based UI |
 | **终端 / Terminal** | xterm.js v5 + FitAddon | 完整终端模拟 / Full terminal emulation |
+| **手机连接 / Mac link** | iroh · QUIC | P2P、公共或自定义中继 / P2P, public or custom relays |
 | **SSH 协议 / SSH Protocol** | libssh2 (via ssh2 crate) | SFTP 文件传输 / SFTP file transfers |
-| **密码存储 / Password Storage** | macOS Keychain · Windows Credential Manager | macOS 经 `/usr/bin/security` CLI 写入（ACL 稳定，不随构建变化）；旧 `username@host` 条目自动迁移。Windows 经 CredWriteW/CredReadW 按机器持久化 / macOS via `/usr/bin/security` CLI (stable ACL across builds; legacy `username@host` items migrate automatically). Windows via CredWriteW/CredReadW, persisted per machine |
+| **密码存储 / Password Storage** | macOS / iOS Keychain · Windows Credential Manager | macOS 经 `/usr/bin/security` CLI 写入（ACL 稳定，不随构建变化）；旧 `username@host` 条目自动迁移。Windows 经 CredWriteW/CredReadW 按机器持久化 / macOS via `/usr/bin/security` CLI (stable ACL across builds; legacy `username@host` items migrate automatically). Windows via CredWriteW/CredReadW, persisted per machine |
 | **文件对话框 / File Dialogs** | @tauri-apps/plugin-dialog | 系统原生文件选择器 / Native OS file picker |
 | **样式 / Styling** | CSS Custom Properties | 明暗双主题 / Light and dark themes |
 
@@ -536,6 +555,8 @@ Weterm/
 │   ├── App.tsx                   # 主应用组件 / Main app component
 │   ├── App.css                   # 全局样式 / Global styles
 │   ├── types.ts                  # TypeScript 类型定义 / TypeScript type definitions
+│   ├── mobile/                   # iPhone 终端、文件和配对 / iPhone terminal, files and pairing
+│   ├── savedConnections.ts       # 历史记录与凭据 / Connection history and credentials
 │   ├── progressStore.ts          # 传输进度外部 Store / Transfer progress external store
 │   └── components/
 │       ├── TopBar.tsx            # 顶部标签栏 + 品牌菜单 / Top tab bar + brand menu
@@ -544,9 +565,10 @@ Weterm/
 │       ├── ActivityLog.tsx       # 命令面板（历史+自定义）/ Commands panel (history + custom)
 │       ├── Notepad.tsx           # 记事本 / Notepad
 │       ├── FileEditor.tsx        # 文件编辑器 / File editor
-│       ├── Terminal.tsx          # SSH 终端组件 / SSH terminal component
+│       ├── SshTerminal.tsx       # SSH 终端组件 / SSH terminal component
 │       ├── RecapPanel.tsx        # 会话录制回放 / Session recording replay
 │       ├── SettingsModal.tsx     # 设置面板 / Settings panel
+│       ├── DesktopLinkSettings.tsx    # 手机配对与共享 / Phone pairing and sharing
 │       ├── ConnectionPickerModal.tsx  # 连接选择器 / Connection picker
 │       ├── ConfirmReplaceModal.tsx    # 文件替换确认 / File replace confirmation
 │       └── ResizeHandle.tsx      # 面板大小调整 / Panel resize handle
@@ -556,6 +578,8 @@ Weterm/
 │   └── src/
 │       ├── lib.rs                # Tauri 命令注册 / Tauri command registration
 │       ├── main.rs               # 程序入口 / Program entry point
+│       ├── desktop_link/         # 授权、连接与中继 / Authorization, transport and relay
+│       ├── ios_qr_scanner.m      # 原生扫码 / Native QR scanner
 │       ├── ssh_manager.rs        # SSH 连接和传输管理 / SSH connection & transfer management
 │       └── sftp_manager.rs       # SFTP 操作实现 / SFTP operation implementation
 └── public/                       # 静态资源 / Static assets
@@ -575,15 +599,17 @@ Weterm defaults to each platform's system UI font and includes MiSans as an opti
 
 ### 环境要求 / Prerequisites
 
-* Node.js 20+ 和 npm / Node.js 20+ and npm
-* Rust 工具链 / Rust toolchain (rustup, cargo)
+* Node.js 22.18+ 和 npm（测试直接加载 TypeScript）/ Node.js 22.18+ and npm for native TypeScript tests
+* Rust 稳定版工具链 / Current stable Rust toolchain (rustup, cargo)
 * macOS 12+ (需要 Xcode Command Line Tools) 或 Windows 10/11 (需要 Visual Studio Build Tools + Windows SDK) / macOS 12+ (Xcode Command Line Tools required) or Windows 10/11 (Visual Studio Build Tools + Windows SDK required)
+* 构建 iOS 15+ 应用需要 Mac、完整的 Xcode 和 iOS SDK。 / Building for iOS 15+ requires a Mac with Xcode and the iOS SDK.
 
 ### 本地开发 / Local Development
 
 ```bash
 # 安装前端依赖 / Install frontend dependencies
-npm install
+npm ci
+npm test
 
 # 启动开发服务器（热重载）/ Start dev server (hot reload)
 npm run tauri dev
@@ -598,29 +624,37 @@ npm run tauri build
 ### 构建多架构版本 / Building for Multiple Architectures
 
 ```bash
-# 构建 Intel (x86_64) 版本 / Build for Intel (x86_64)
-cargo build --release --target x86_64-apple-darwin
+# 从项目根目录构建通用 Mac 应用 / Universal Mac app from the repository root
+rustup target add aarch64-apple-darwin x86_64-apple-darwin
+npm run tauri -- build --target universal-apple-darwin --bundles app
 
-# 构建 Apple Silicon (aarch64) 版本 / Build for Apple Silicon (aarch64)
-cargo build --release --target aarch64-apple-darwin
+# 制作双架构安装包并校验 / Create and verify a universal DMG
+./build_release.sh macos
 
-# 创建通用二进制 / Create universal binary
-lipo -create \
-  target/aarch64-apple-darwin/release/weterm \
-  target/x86_64-apple-darwin/release/weterm \
-  -output target/release/weterm
+# Apple 芯片上的 iOS 模拟器 / iOS Simulator on Apple silicon
+rustup target add aarch64-apple-ios-sim aarch64-apple-ios
+npm run tauri -- ios build --target aarch64-sim --ci
 
-# 打包 DMG / Bundle DMG
-npm run tauri build
+# 只检查真机编译和归档 / Unsigned device build for verification
+npm run tauri -- ios build --target aarch64 --no-sign --ci
 ```
+
+模拟器请保留 Xcode 本地签名以使用钥匙串。真机安装需使用 Apple 开发者签名。[回归测试](tests/README.md) 包含 SSH 隔离测试和强制中继测试。
+
+Keep local signing enabled on the simulator for Keychain access. A device install needs Apple developer signing. See the [regression guide](tests/README.md) for isolated SSH and relay tests.
+
+更多构建、附件校验和发布步骤见[发布指南 / Release guide](releases/README.md)。
 
 ### 反馈 / Feedback
 
-如有问题或建议，请发送邮件至 / For issues or suggestions, email:
-**weterm@foxmail.com**
+[提交问题 / Report an issue](https://github.com/ExternalWayne/weterm/issues) · **weterm@foxmail.com**
+
+请注明 WeTerm 版本、系统版本和复现步骤。公开反馈前请删除配对码、账号、密钥及内部地址。
+
+Include your WeTerm and OS versions and steps to reproduce. Remove pairing codes, credentials and private network details before posting.
 
 ---
 
 <p align="center">
-  <sub>Weterm v1.1.5 · Νείλος · Built with Tauri v2 + React 19 · © 2025 Benz lau</sub>
+  <sub>WeTerm v1.2.0 · Νείλος · Built with Tauri v2 + React 19 · © 2025 Benz lau</sub>
 </p>
