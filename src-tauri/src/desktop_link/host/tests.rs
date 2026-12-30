@@ -710,6 +710,10 @@ async fn quitting_notifies_phone_and_relaunch_preserves_the_pairing() {
     });
     let invite = host.invite(LinkMode::Direct, None).await.unwrap();
     let live = serde_json::to_value(phone.pair(&invite.code, false).await.unwrap()).unwrap();
+    let original_address = local_address(&host).await;
+    // A still-draining accept/stream task can retain the last clone of the
+    // old endpoint past close(). Exercise that overlap deterministically.
+    let draining = host.service.lock().await.as_ref().unwrap().endpoint.clone();
     let record = std::fs::read(store.path().unwrap()).unwrap();
     host.shutdown().await;
     let id = timeout(Duration::from_secs(1), events.recv())
@@ -723,8 +727,19 @@ async fn quitting_notifies_phone_and_relaunch_preserves_the_pairing() {
         store,
         ..Host::default()
     };
-    restarted.restore().await;
+    tokio::join!(restarted.restore(), async move {
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        drop(draining);
+    });
+    let status = restarted.status().await.unwrap();
+    assert!(status.running, "restore failed: {:?}", status.error);
+    assert_eq!(local_address(&restarted).await, original_address);
     let again = serde_json::to_value(phone.status(true, false).await.unwrap()).unwrap();
+    assert_eq!(
+        again["connected"], true,
+        "reconnect failed: {}",
+        again["error"]
+    );
     assert_eq!(again["desktopId"], live["desktopId"]);
     assert_ne!(again["connectionId"], live["connectionId"]);
     assert_eq!(again["path"]["transport"], "direct");

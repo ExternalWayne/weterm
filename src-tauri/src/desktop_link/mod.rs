@@ -356,13 +356,23 @@ impl Store {
     ) -> Result<Endpoint, String> {
         let direct = direct_only || profile.mode == LinkMode::Direct;
         let mut pin_ports = host && !profile.addresses.is_empty();
+        let mut retry_ms = 20;
         loop {
             let builder = self.endpoint_builder(&key, profile, host, direct, pin_ports)?;
             match builder.bind().await {
                 Ok(endpoint) => return Ok(endpoint),
-                // A previous session may still have the old UDP port open.
-                // Retain the same identity and relay policy, but use new IP
-                // sockets so the link can still upgrade from relay to direct.
+                // close().await drains QUIC, but iroh keeps the UDP socket
+                // until the last accept/stream task drops its Endpoint.
+                // Wait at most 620 ms before treating a port as occupied.
+                Err(iroh::endpoint::BindError::Sockets { source, .. })
+                    if pin_ports
+                        && source.kind() == std::io::ErrorKind::AddrInUse
+                        && retry_ms <= 320 =>
+                {
+                    tokio::time::sleep(Duration::from_millis(retry_ms)).await;
+                    retry_ms *= 2;
+                }
+                // Only relay-capable profiles can announce a different port.
                 Err(_) if pin_ports && !direct => pin_ports = false,
                 Err(error) if pin_ports => {
                     return Err(format!("无法恢复直连端口，请稍后重试或重新配对。{error}"))
