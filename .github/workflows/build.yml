@@ -1,29 +1,27 @@
-name: Build Weterm
+name: Build Weterm for macOS
 
 on:
   push:
     branches: ["**"]
   pull_request:
 
+permissions:
+  contents: read
+
 jobs:
   check:
-    strategy:
-      matrix:
-        include:
-          - os: macos-15
-            rust-targets: aarch64-apple-darwin,x86_64-apple-darwin
-          - os: windows-latest
-            rust-targets: x86_64-pc-windows-msvc
-    runs-on: ${{ matrix.os }}
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 22
           cache: npm
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ matrix.rust-targets }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - name: Install frontend dependencies
         run: npm ci
       - name: Frontend tests
@@ -31,18 +29,10 @@ jobs:
       - name: Frontend build
         run: npm run build
       - name: Rust check (both macOS targets)
-        if: runner.os == 'macOS'
+        working-directory: src-tauri
         run: |
-          cd src-tauri
           cargo check --locked --target aarch64-apple-darwin
           cargo check --locked --target x86_64-apple-darwin
-      - name: Rust check + clippy (Windows)
-        if: runner.os == 'Windows'
-        run: |
-          cd src-tauri
-          cargo check --locked
-          cargo clippy --locked --all-targets -- -D warnings
       - name: Rust tests
-        run: |
-          cd src-tauri
-          cargo test --locked
+        working-directory: src-tauri
+        run: cargo test --locked

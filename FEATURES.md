@@ -4,16 +4,16 @@
 
 ## 选择设备 / Choose a device
 
-| 操作 / Task | macOS | Windows x64 | iPhone |
-| --- | --- | --- | --- |
-| SSH 终端、SFTP、主机指纹确认 / SSH, SFTP and host key verification | ✓ | ✓ | ✓ |
-| 密码和私钥认证 / Password and private key | ✓ | ✓ | ✓ |
-| 本机凭据存储 / Credential storage | Keychain | Credential Manager | Keychain |
-| 多会话 / Multiple sessions | 标签页 | 标签页 | 会话列表 |
-| 本地文件 / Local files | Finder | Explorer | 文件 App / Files |
-| 远程编辑、MultiExec、录制与回放 / Editor, MultiExec and recording | ✓ | ✓ | — |
-| 分享已保存的 SSH 目标 / Share saved SSH destinations | ✓ | — | — |
-| 配对电脑并访问内网 / Connect through a paired computer | — | — | ✓ |
+| 操作 / Task | macOS | iPhone |
+| --- | --- | --- |
+| SSH 终端、SFTP、主机指纹确认 / SSH, SFTP and host key verification | ✓ | ✓ |
+| 密码和私钥认证 / Password and private key | ✓ | ✓ |
+| 本机凭据存储 / Credential storage | Keychain | Keychain |
+| 多会话 / Multiple sessions | 标签页 | 会话列表 |
+| 本地文件 / Local files | Finder | 文件 App / Files |
+| 远程编辑、MultiExec、录制与回放 / Editor, MultiExec and recording | ✓ | — |
+| 分享已保存的 SSH 目标 / Share saved SSH destinations | ✓ | — |
+| 配对电脑并访问内网 / Connect through a paired computer | — | ✓ |
 
 ## iPhone 连接方式 / iPhone connections
 

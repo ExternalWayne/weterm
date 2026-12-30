@@ -2,7 +2,7 @@
 
 ## 范围
 
-本版首次将 iPhone 客户端和 Mac 配对功能一起发布到主分支。Windows 保留独立 SSH/SFTP 功能。复现命令见[回归指南](tests/README.md)，构建步骤见[发布指南](releases/README.md)。
+本版首次将 iPhone 客户端和 Mac 配对功能一起发布到主分支。发布范围为 macOS 和 iOS。复现命令见[回归指南](tests/README.md)，构建步骤见[发布指南](releases/README.md)。
 
 ## 发布前检查
 
@@ -26,7 +26,7 @@
 ### 交互与限制
 
 - 在 Apple Silicon Mac 和 iOS 模拟器上验证了配对码、SSH 登录及命令回显、断开的灰色图标、暂停/恢复共享和重新连接。使用独立测试配置。Mac 的界面检查使用单独标识和临时签名的应用副本，避免影响已安装的应用。
-- 使用 Vision 对生成的二维码进行可读性检查，不能替代实体 iPhone 的相机或真实蜂窝网络测试。尚未在实体 iPhone、Intel Mac 或 Windows 桌面上进行人工操作验证。Windows 覆盖 GitHub Actions 构建和测试。
+- 使用 Vision 对生成的二维码进行可读性检查，不能替代实体 iPhone 的相机或真实蜂窝网络测试。尚未在实体 iPhone 或 Intel Mac 上进行人工操作验证。
 - Mac 采用本地签名，未经 Apple 公证。iOS 真机包未签名。模拟器包使用 Xcode 本地签名，便于测试钥匙串和配对功能。
 - 公共中继只用于测试。路径显示的是 iPhone 与 Mac 之间的 QUIC 往返时间。网络变化时，已有 SSH 会话可能需要重新登录。没有部署付费中继或支付服务。
 
@@ -34,4 +34,4 @@
 
 The release checks cover 37 frontend tests, 27 Rust tests and six isolated SSH/SFTP integration tests on macOS. The network tests exercise P2P, relay fallback, recovery and access revocation. The restart regression keeps the old endpoint alive briefly to verify that the Mac can reclaim the saved port without changing the pairing.
 
-Interactive coverage uses Apple Silicon and iOS Simulator. Physical iPhone camera and cellular handoff, Intel hardware and Windows desktop interaction remain unverified. The macOS app is ad-hoc signed, the iOS device package is unsigned, and the simulator build has a local signature.
+Interactive coverage uses Apple Silicon and iOS Simulator. A physical iPhone camera, cellular handoff and Intel hardware remain unverified. The macOS app is ad-hoc signed, the iOS device package is unsigned, and the simulator build has a local signature.

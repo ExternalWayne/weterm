@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Apple release assets on macOS. The tag workflow supplies Windows and source.
+# Build Apple release assets on macOS. The tag workflow supplies the source archive.
 set -euo pipefail
 cd "$(dirname "$0")"
 MODE="${1:-all}"

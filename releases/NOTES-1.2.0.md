@@ -1,17 +1,16 @@
 # WeTerm 1.2.0 · iPhone 与 Mac 配对
 
-手机离开内网后，仍可通过在线的 Mac 连接已保存的 SSH 服务器，打开终端或使用 SFTP 传输文件。Windows 继续支持独立的 SSH 和 SFTP 会话。
+手机离开内网后，仍可通过在线的 Mac 连接已保存的 SSH 服务器，打开终端或使用 SFTP 传输文件。本次发布提供 macOS 和 iOS 版本。
 
 ## 先选下载文件
 
 | 文件 | 用途 |
 | --- | --- |
 | `Weterm_1.2.0_macOS_universal.dmg` | macOS 12+，Apple Silicon 和 Intel 通用。本地签名，未经 Apple 公证。 |
-| `Weterm_1.2.0_x64-setup.exe` | Windows x64 桌面安装程序。 |
 | `Weterm_1.2.0_iOS_arm64_unsigned.ipa` | iOS 15+ 真机包。**未签名，需要 Apple 开发者签名和描述文件才能安装。** |
 | `Weterm_1.2.0_iOS_simulator_arm64.zip` | Apple Silicon Mac 上的 iOS 模拟器。解压后将 Weterm.app 拖入已启动的模拟器。 |
 | `Weterm_1.2.0_source.zip` | 对应标签的项目源码、Xcode 工程和测试，不含旧版安装包。 |
-| `SHA256SUMS-1.2.0.txt` | 上述五个附件的 SHA-256 校验值。 |
+| `SHA256SUMS-1.2.0.txt` | 上述四个附件的 SHA-256 校验值。 |
 
 ## 从手机连接
 
@@ -37,6 +36,6 @@ WeTerm 1.2.0 adds an iPhone SSH and SFTP client. Scan or paste a single-use code
 
 Smart prefers P2P with automatic public test relay fallback. Direct only disables relays and discovery. Custom uses only your configured iroh relays for fallback. The phone shows the active route and its RTT to the Mac. A gray computer means the Mac or SSH service is offline. This release also fixes session switching, disconnection notices, file transfers and credential handling.
 
-The universal macOS DMG is ad-hoc signed and unnotarized. Windows users can run the x64 installer. **The iPhone IPA is unsigned and requires signing and provisioning.** Use the separate arm64 simulator ZIP with Xcode on Apple Silicon. The source ZIP and SHA-256 checksums are attached.
+The universal macOS DMG is ad-hoc signed and unnotarized. **The iPhone IPA is unsigned and requires signing and provisioning.** Use the separate arm64 simulator ZIP with Xcode on Apple Silicon. The source ZIP and SHA-256 checksums are attached.
 
 [安装与配对指南 / Setup](https://github.com/ExternalWayne/weterm/blob/v1.2.0/README.md#mac-link) · [测试范围 / Verification](https://github.com/ExternalWayne/weterm/blob/v1.2.0/AUDIT-1.2.0.md) · [完整变更 / Changes](https://github.com/ExternalWayne/weterm/compare/v1.1.5...v1.2.0)

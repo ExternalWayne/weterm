@@ -2,7 +2,7 @@
   <img src="public/weterm-blink.gif" width="64" alt="WeTerm" />
 </p>
 
-# WeTerm · SSH & SFTP for macOS, Windows and iOS
+# WeTerm · SSH & SFTP for macOS and iOS
 
 **用 iPhone 访问内网服务器。** 在 Mac 上保存 SSH 地址，打开手机连接，在 iPhone 上扫码。离开局域网后，只要 Mac 保持在线、唤醒并运行 WeTerm，就能从手机打开终端或传输文件。也可以从手机直接连接可达的 SSH 服务器。
 
@@ -15,25 +15,21 @@
 | 平台 / Platform | 下载 / Download | 使用说明 / Requirements |
 | --- | --- | --- |
 | macOS 12+ | [Universal DMG](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_macOS_universal.dmg) | Apple Silicon 与 Intel 共用。打开磁盘映像，将 Weterm.app 拖入「应用程序」。 / Drag Weterm.app to Applications. |
-| Windows 10/11 x64 | [NSIS 安装程序 · Installer](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_x64-setup.exe) | 运行安装程序，按提示完成安装。 / Run the installer and follow the prompts. |
 | iPhone · iOS 15+ | [未签名 IPA · Unsigned](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_iOS_arm64_unsigned.ipa) | 真机 arm64 构建，需要签名及描述文件，无法直接点开安装。 / Requires signing and provisioning before installation. |
 | iOS Simulator | [arm64 模拟器 ZIP](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_iOS_simulator_arm64.zip) | Apple Silicon Mac 和 Xcode，仅限模拟器。 / For Simulator on an Apple Silicon Mac with Xcode. |
 | 源码 / Source | [完整项目 ZIP](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/Weterm_1.2.0_source.zip) | 包含前端、Rust、Xcode 工程、依赖锁文件和测试。 / Includes the frontend, Rust backend, Xcode project, lockfiles and tests. |
 
 **下载校验 / Verify your download** · [SHA-256 校验清单](https://github.com/ExternalWayne/weterm/releases/download/v1.2.0/SHA256SUMS-1.2.0.txt)
 
-在下载目录运行对应命令，将输出与清单中同名文件的摘要比对。
+将清单和下载文件保存在同一目录，在 Mac 终端核对文件摘要。只下载部分文件时，可以单独计算并比对相应的 SHA-256 值。
 
-Run the command for the file you downloaded and compare the result with its entry in the checksum list.
+Save the checksum file alongside your downloads. Verify all four files together or compare a single file with its entry in the list.
 
 ```sh
-# macOS
+# All four downloads
+shasum -a 256 -c SHA256SUMS-1.2.0.txt
+# One file
 shasum -a 256 Weterm_1.2.0_macOS_universal.dmg
-```
-
-```powershell
-# Windows PowerShell
-Get-FileHash .\Weterm_1.2.0_x64-setup.exe -Algorithm SHA256
 ```
 
 - **macOS** 应用已在本地签名，未经 Apple Developer ID 签名和公证。系统可能提示无法验证开发者。请先核对来源和校验值。 / The app is ad-hoc signed and has no Apple notarization. Verify the source and digest before opening.
@@ -66,13 +62,13 @@ Get-FileHash .\Weterm_1.2.0_x64-setup.exe -Algorithm SHA256
 
 | 平台 / Platform | 功能 / What you can do |
 | --- | --- |
-| macOS · Windows | 多标签 SSH、SFTP 双面板、拖放传输、远程编辑、命令与会话录制。 / Terminal tabs, dual-pane SFTP, drag-and-drop, remote editing, commands and session recording. |
+| macOS | 多标签 SSH、SFTP 双面板、拖放传输、远程编辑、命令与会话录制。 / Terminal tabs, dual-pane SFTP, drag-and-drop, remote editing, commands and session recording. |
 | iPhone | 多会话终端、SSH 指纹确认、文件及文件夹传输、任务进度。 / Multiple sessions, SSH fingerprint verification, file and folder transfers, and progress tracking. |
 | Mac + iPhone | 扫码配对、已保存地址授权、P2P 优先与中继回退、路径和往返延迟。 / QR pairing, saved destinations, direct-first networking with relay fallback and live RTT. |
 
-下文菜单和快捷键主要适用于桌面端。Windows 支持独立 SSH 和 SFTP，手机配对的电脑端仅支持 Mac。
+下文菜单和快捷键主要适用于桌面端。1.2.0 提供 macOS 和 iOS 安装包，源码中保留已有的 Windows 适配。手机配对需要 Mac。
 
-The following menus and shortcuts describe the desktop app. Windows supports standalone SSH and SFTP. Pairing requires a Mac.
+The following menus and shortcuts describe the desktop app. The 1.2.0 packages cover macOS and iOS. The source tree retains the existing Windows code. Pairing requires a Mac.
 
 **支持的认证方式 / Supported Authentication Methods:**
 * 密码认证 / Password authentication
