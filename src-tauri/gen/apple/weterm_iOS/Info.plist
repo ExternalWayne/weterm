@@ -15,11 +15,13 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.1.5</string>
+	<string>1.2.0</string>
 	<key>CFBundleVersion</key>
-	<string>1.1.5</string>
+	<string>1.2.0</string>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>扫描 Mac 上的 WeTerm 二维码以配对这台设备。</string>
 	<key>NSLocalNetworkUsageDescription</key>
 	<string>Weterm connects to SSH and SFTP servers on your local network.</string>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

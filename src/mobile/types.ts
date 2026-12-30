@@ -12,6 +12,7 @@ export interface MobileTransfer {
 }
 
 export interface ConnectFormValues {
+  desktopId?: string;
   name: string;
   host: string;
   port: number;
@@ -23,8 +24,11 @@ export interface ConnectFormValues {
 
 export interface MobileSessionInfo {
   id: string;
+  desktopId?: string;
+  disconnected?: boolean;
   name: string;
   homePath: string;
+  remotePath?: string;
   connectedAt: number;
   config: {
     id: string;
@@ -34,6 +38,5 @@ export interface MobileSessionInfo {
     username: string;
     authType: "password" | "key" | "agent";
     keyPath?: string;
-    password?: string;
   };
 }

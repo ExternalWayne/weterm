@@ -1,4 +1,5 @@
-import { normalizeHost, parseQuickConnection, validateConnection } from "../logic";
+import { createId, normalizeHost, parseQuickConnection, validateConnection } from "../logic";
+import { canReuseSecret } from "../savedConnections";
 import { useState, useEffect, useRef, useMemo } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ChevronDown, ChevronRight, Folder, HardDrive, Pencil, Plus, Star, X } from "lucide-react";
@@ -90,6 +91,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
     if (show && !prevShowRef.current) {
       setShowForm(false);
       setEditingConn(null);
+      setPass(""); setKey(""); setAuth("password");
       setErr("");
       setBusy(false);
       setQuick(""); setSearch("");
@@ -147,7 +149,6 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
     const problem = validateConnection(host, user, port, auth, key);
     if (problem || !nickname.trim()) { setErr(problem || "Nickname is required"); return; }
     setBusy(true); setErr("");
-    const authChanged = auth !== editingConn.authType;
     const updated: SavedConnection = {
       ...editingConn,
       name: nickname.trim(),
@@ -156,7 +157,6 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
       username: user.trim(),
       authType: auth,
       keyPath: auth === "key" ? key.trim() : undefined,
-      hasKeychainSecret: auth === "agent" ? false : (!!pass || (!authChanged && !!editingConn.hasKeychainSecret)),
       group: group.trim() || undefined,
       favorite,
     };
@@ -172,7 +172,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
     const problem = validateConnection(host, user, port, auth, key);
     if (problem) { setErr(problem); return; }
     setBusy(true); setErr("");
-    const id = crypto.randomUUID();
+    const id = createId();
     const normalizedHost = normalizeHost(host);
     const normalizedUser = user.trim();
     const cfg: SessionConfig = {
@@ -192,6 +192,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
   const useQuickConnect = () => {
     try {
       const parsed = parseQuickConnection(quick);
+      resetForm();
       setUser(parsed.user); setHost(parsed.host); setPort(parsed.port);
       setNickname(`${parsed.user}@${parsed.host}`); setErr(""); setQuick("");
       setShowForm(true);
@@ -232,6 +233,14 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
     setShowForm(true);
   };
 
+  const canKeepSecret = canReuseSecret(editingConn, {
+    username: user.trim(), host: normalizeHost(host), port, authType: auth, keyPath: key.trim(),
+  });
+  const switchAuth = (value: string) => {
+    setAuth(value as SessionConfig["authType"]);
+    setPass("");
+  };
+
   return (
     <Modal show={show} onClose={busy ? undefined : onClose} className="conn-picker-modal">
       <div className="settings-header">
@@ -261,13 +270,13 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
                 </div>
               </div>
               <div className="fg"><label>Auth</label>
-                <select value={auth} onChange={e => setAuth(e.target.value as any)}>
+                <select value={auth} onChange={e => switchAuth(e.target.value)}>
                   <option value="password">Password</option>
                   <option value="key">Key</option>
                   <option value="agent">Agent</option>
                 </select>
               </div>
-              {auth !== "agent" && <div className="fg"><label>{auth === "key" ? "Key passphrase (blank keeps existing)" : "Password (blank keeps existing)"}</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} placeholder="New password" /></div>}
+              {auth !== "agent" && <div className="fg"><label>{auth === "key" ? "Key passphrase" : "Password"}{canKeepSecret ? " (blank keeps existing)" : ""}</label><input type="password" value={pass} onChange={e => setPass(e.target.value)} placeholder={auth === "key" ? "Optional passphrase" : "New password"} /></div>}
               {auth === "key" && <div className="fg"><label>Key Path</label><input value={key} onChange={e => setKey(e.target.value)} placeholder="/path/to/id_rsa" /></div>}
               {err && <div className="error">{err}</div>}
               <div className="cp-form-actions">
@@ -384,7 +393,7 @@ export default function ConnectionPickerModal({ show, title, history, onConnect,
                     </div>
                     <div className="fg"><label>Group (optional)</label><input value={group} onChange={e => setGroup(e.target.value)} placeholder="Production / Staging / Project" /></div>
                     <div className="fg"><label>Auth</label>
-                      <select value={auth} onChange={e => setAuth(e.target.value as any)}>
+                      <select value={auth} onChange={e => switchAuth(e.target.value)}>
                         <option value="password">Password</option>
                         <option value="key">Key</option>
                         <option value="agent">Agent</option>

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { parseQuickConnection, validateConnection, connectionKey, uniqueFileName, shellQuote, topLevelSelection, parseTheme, validateFileName, normalizeHost, sortFileEntries } from '../src/logic.ts';
+import { createId, parseQuickConnection, validateConnection, connectionKey, uniqueFileName, shellQuote, topLevelSelection, parseTheme, validateFileName, normalizeHost, sortFileEntries } from '../src/logic.ts';
 
 test('quick connect parses host, port and bracketed IPv6', () => {
   assert.deepEqual(parseQuickConnection(' ssh://alice@example.com:2222 '), { user: 'alice', host: 'example.com', port: 2222 });
@@ -66,4 +66,11 @@ test('file list sorting keeps folders first and sorts selected column descending
 test('theme import only accepts supported color variables', () => {
   assert.deepEqual(parseTheme('{"--bg":"#123ABC","--unknown":"red","--fg":"url(x)"}'), {'--bg':'#123ABC'});
   for (const raw of ['null', '[]', '{}', '{"--bg":"url(x)"}']) assert.throws(() => parseTheme(raw));
+});
+
+test('older mobile WebViews can create unique transfer and session identifiers', () => {
+  const cryptoWithoutUUID = { getRandomValues: array => crypto.getRandomValues(array) };
+  const first = createId(cryptoWithoutUUID);
+  assert.match(first, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
+  assert.notEqual(first, createId(cryptoWithoutUUID));
 });

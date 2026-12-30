@@ -123,10 +123,18 @@ export function PromptDialog({
       setValue(initialValue);
       setError("");
       setBusy(false);
-      setTimeout(() => {
-        inputRef.current?.focus();
-        inputRef.current?.select();
-      }, 60);
+      // On iOS, focusing an input programmatically does not raise the software
+      // keyboard; worse, the field becomes focused-but-silent and tapping it
+      // no longer triggers the keyboard. Let the user's tap focus it instead.
+      const ua = navigator.userAgent;
+      const isIOS = /iPhone|iPad|iPod/.test(ua)
+        || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1);
+      if (!isIOS) {
+        setTimeout(() => {
+          inputRef.current?.focus();
+          inputRef.current?.select();
+        }, 60);
+      }
     }
     wasOpen.current = open;
   }, [open, initialValue]);

@@ -96,6 +96,16 @@ test('windows path detection accepts drives and backslashes', () => {
   assert.ok(!isWindowsPath('~/Desktop'));
 });
 
+test('raw picker paths preserve percent signs, whitespace and POSIX backslashes', () => {
+  const path = '/Users/w/a%2Fb%20c \\name ';
+  assert.equal(fileUriToPath(path), path);
+  assert.equal(fileUriToPath('file:///Users/w/a%2520b'), '/Users/w/a%20b');
+  assert.equal(pathBaseName(path), 'a%2Fb%20c \\name ');
+  assert.equal(localParentPath(path), '/Users/w');
+  assert.equal(joinLocalPath('/Users/w', '\\name\\'), '/Users/w/\\name\\');
+  assert.deepEqual(splitLocalPath(path), { parent: '/Users/w', name: 'a%2Fb%20c \\name ' });
+});
+
 test('top level selection also nests windows child paths', () => {
   const files = [
     { path: 'C:\\a', is_dir: true },

@@ -1,4 +1,14 @@
 /** Shared rules used by both connection dialogs and file operations. */
+export function createId(source: Pick<Crypto, "getRandomValues"> & Partial<Pick<Crypto, "randomUUID">> = crypto): string {
+  if (source.randomUUID) return source.randomUUID();
+  // Older iOS 15 WebViews expose getRandomValues but not randomUUID.
+  const bytes = source.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  return Array.from(bytes, (byte, i) => ([4, 6, 8, 10].includes(i) ? "-" : "")
+    + byte.toString(16).padStart(2, "0")).join("");
+}
+
 export function connectionKey(c: { username: string; host: string; port: number }): string {
   return JSON.stringify([c.username, c.host, c.port]);
 }

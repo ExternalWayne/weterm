@@ -76,17 +76,22 @@ impl LocalReplacement {
         let parent = destination.parent().ok_or("No parent directory")?;
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
         let staging = parent.join(format!(".weterm-{}.part", unique_suffix()));
-        let file = std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging)
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            options.mode(0o600);
+        }
+        let file = options.open(&staging)
             .map_err(|e| e.to_string())?;
         let replacement = Self {
             file,
             staging,
             destination: destination.into(),
         };
-        if let Ok(meta) = std::fs::metadata(destination) {
+        if let Ok(meta) = std::fs::symlink_metadata(destination) {
+            if !meta.is_file() { return Err("Only regular files can be replaced".into()); }
             replacement
                 .file
                 .set_permissions(meta.permissions())

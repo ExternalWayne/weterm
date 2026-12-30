@@ -5,17 +5,20 @@ import { FitAddon } from "xterm-addon-fit";
 import "xterm/css/xterm.css";
 import type { SessionConfig } from "../types";
 import { showToast } from "../toastStore";
+import { isTerminalClosing } from "../terminalClose";
 import { getTerminalTheme } from "../terminalTheme";
 
-interface Props { session: SessionConfig; onCommand?: (command: string) => void; fontSize?: number; fontFamily?: string; onFontSizeChange?: (size: number) => void; isRecording?: boolean; onRecordingData?: (data: string, type: "output" | "input") => void; onPasteConfirm?: (text: string) => Promise<boolean>; terminalBgColor?: string; terminalFgColor?: string; }
+interface Props { session: SessionConfig; disconnectMessage?: string; onConnectionChange?: (connected: boolean) => void; onCommand?: (command: string) => void; fontSize?: number; fontFamily?: string; onFontSizeChange?: (size: number) => void; isRecording?: boolean; onRecordingData?: (data: string, type: "output" | "input") => void; onPasteConfirm?: (text: string) => Promise<boolean>; terminalBgColor?: string; terminalFgColor?: string; }
 
 export interface SshTerminalHandle {
   pasteText: (text: string) => void;
   /** Send raw terminal input (special keys, escape sequences) through onData. */
   sendData: (data: string) => void;
+  /** Focus the terminal input (used by the mobile keyboard button/tap handler). */
+  focus: () => void;
 }
 
-const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTerminal({ session, onCommand, fontSize, fontFamily, onFontSizeChange, isRecording, onRecordingData, onPasteConfirm, terminalBgColor, terminalFgColor }, ref) {
+const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTerminal({ session, disconnectMessage, onConnectionChange, onCommand, fontSize, fontFamily, onFontSizeChange, isRecording, onRecordingData, onPasteConfirm, terminalBgColor, terminalFgColor }, ref) {
   const elRef = useRef<HTMLDivElement>(null);
   const term = useRef<Terminal | null>(null);
   const fitRef = useRef<FitAddon | null>(null);
@@ -23,6 +26,8 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
   const cmdBuf = useRef("");
   const writeQueue = useRef<Promise<void>>(Promise.resolve());
   const sendDataRef = useRef<(data: string) => void>(() => {});
+  const onConnectionChangeRef = useRef(onConnectionChange);
+  onConnectionChangeRef.current = onConnectionChange;
   const onCommandRef = useRef(onCommand);
   onCommandRef.current = onCommand;
   const onFontSizeChangeRef = useRef(onFontSizeChange);
@@ -44,6 +49,9 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
     sendData: (data: string) => {
       sendDataRef.current(data);
     },
+    focus: () => {
+      term.current?.focus();
+    },
   }), [session.id]);
 
   useEffect(() => {
@@ -63,13 +71,41 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
     term.current = t;
     fitRef.current = fit;
 
+    // iOS WKWebView only opens the software keyboard when focus() is called
+    // synchronously from a real touch/click gesture. xterm focuses its hidden
+    // helper textarea from a synthetic mousedown, which is not reliable on
+    // touch devices, so explicitly focus it on tap/touchend as well.
+    const hostEl = elRef.current;
+    let touchStartX = 0;
+    let touchStartY = 0;
+    const onHostTouchStart = (e: TouchEvent) => {
+      if (e.touches.length !== 1) return;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+    };
+    const onHostTouchEnd = (e: TouchEvent) => {
+      const touch = e.changedTouches[0];
+      if (!touch) return;
+      // Ignore scroll/drag gestures; only focus on taps.
+      if (Math.abs(touch.clientX - touchStartX) > 10 || Math.abs(touch.clientY - touchStartY) > 10) return;
+      t.focus();
+    };
+    const onHostClick = () => { t.focus(); };
+    // Capture phase so xterm's own touch handling cannot swallow the gesture.
+    hostEl.addEventListener("touchstart", onHostTouchStart, { passive: true, capture: true });
+    hostEl.addEventListener("touchend", onHostTouchEnd, { passive: true, capture: true });
+    hostEl.addEventListener("click", onHostClick, { capture: true });
+
     // Raw input injected by the on-screen key bar (Esc, Tab, Ctrl+C, arrows).
     // Shares the write queue so it stays ordered with typed input and paste.
+    const writeError = (e: unknown) => {
+      if (!disposed && !isTerminalClosing(session)) showToast(`Terminal write failed: ${e}`);
+    };
     sendDataRef.current = (data: string) => {
       writeQueue.current = writeQueue.current.then(async () => {
         if (disposed || readFailed) return;
         await invoke("ssh_terminal_write", { id: session.id, data });
-      }).catch(e => { if (!disposed) showToast(`Terminal write failed: ${e}`); });
+      }).catch(writeError);
     };
 
     // Use onData — handles ALL keyboard input including:
@@ -101,7 +137,7 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
           cmdBuf.current = "";
         }
         await invoke("ssh_terminal_write", { id: session.id, data });
-      }).catch(e => { if (!disposed) showToast(`Terminal write failed: ${e}`); });
+      }).catch(writeError);
     });
 
     // Notify PTY of terminal dimensions so apps like vim/top render correctly
@@ -123,6 +159,7 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
         if (!disposed) {
           if (readFailed) {
             readFailed = false;
+            onConnectionChangeRef.current?.(true);
             t.options.disableStdin = false;
             lastError = "";
             idleDelay = 60;
@@ -143,15 +180,17 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
         }
       } catch (e) {
         if (!disposed) {
-          const message = String(e);
+          const expected = isTerminalClosing(session);
+          const message = expected ? "SSH session closed." : disconnectMessage ?? String(e);
           if (!readFailed) {
             readFailed = true;
+            onConnectionChangeRef.current?.(false);
             t.options.disableStdin = true;
-            showToast(`${session.name}: ${message}`);
+            if (!expected) showToast(`${session.name}: ${message}`);
           }
           if (message !== lastError) {
             lastError = message;
-            t.write(`\r\n\x1b[31m${message}\x1b[0m\r\n`);
+            t.write(expected ? `\r\n${message}\r\n` : `\r\n\x1b[31m${message}\x1b[0m\r\n`);
           }
           nextDelay = [500, 1000, 2000][Math.min(retryCount, 2)];
           retryCount += 1;
@@ -191,6 +230,9 @@ const SshTerminal = memo(forwardRef<SshTerminalHandle, Props>(function SshTermin
       clearTimeout(initialFit);
       if (poll.current) { clearTimeout(poll.current); poll.current = null; }
       document.removeEventListener("wheel", onWheel, { capture: true });
+      hostEl.removeEventListener("touchstart", onHostTouchStart, { capture: true });
+      hostEl.removeEventListener("touchend", onHostTouchEnd, { capture: true });
+      hostEl.removeEventListener("click", onHostClick, { capture: true });
       ro.disconnect();
       term.current = null;
       fitRef.current = null;

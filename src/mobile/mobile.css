@@ -742,7 +742,21 @@
 }
 .m-terminal-host { flex: 1; min-height: 0; overflow: hidden; }
 .m-terminal-host .term { height: 100%; padding: 6px 6px 0; }
-.m-terminal-host .xterm .xterm-helper-textarea { font-size: 16px !important; }
+/* xterm's default helper textarea is zero-size and parked far off-screen,
+   which prevents iOS WKWebView from presenting the software keyboard.
+   Keep it invisible but on-screen with a real (tiny) hit/focus box. */
+.m-terminal-host .xterm .xterm-helper-textarea {
+  font-size: 16px !important;
+  opacity: 0 !important;
+  left: 0 !important;
+  top: 0 !important;
+  width: 1px !important;
+  height: 1px !important;
+  z-index: 10 !important;
+  -webkit-user-select: text !important;
+  user-select: text !important;
+}
+.m-key-keyboard { padding: 0; }
 .m-keybar {
   flex: 0 0 auto;
   display: flex;
@@ -804,6 +818,7 @@
   border-bottom: 1px solid var(--glass-hairline);
 }
 .m-files-seg { flex: 1; min-width: 0; }
+.m-files-spacer { flex: 1; }
 .m-files-tools { flex: 0 0 auto; display: flex; align-items: center; gap: 2px; }
 .m-tool-btn {
   width: 40px;
@@ -818,6 +833,7 @@
   cursor: pointer;
 }
 .m-tool-btn:active { background: var(--fill); }
+.m-tool-btn:disabled { opacity: 0.4; }
 .m-path-bar {
   flex: 0 0 auto;
   display: flex;
@@ -970,6 +986,57 @@
   padding: 12px 14px calc(env(safe-area-inset-bottom) + 20px);
 }
 .m-content-plain .m-transfers { min-height: 100%; }
+.m-transfers-downloads { margin-bottom: 12px; }
+.m-downloads-row {
+  width: 100%;
+  min-height: 60px;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 12px;
+  border: 1px solid var(--card-border);
+  border-radius: 16px;
+  background: var(--bg2);
+  color: inherit;
+  text-align: left;
+  box-shadow: var(--shadow-card);
+  cursor: pointer;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.m-downloads-row:active { background: var(--fill); }
+.m-downloads-row:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 2px;
+}
+.m-downloads-icon {
+  width: 38px;
+  height: 38px;
+  flex: 0 0 38px;
+  border-radius: 10px;
+  background: var(--accent-soft);
+  color: var(--ac);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.m-downloads-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.m-downloads-title {
+  font-size: 16px;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--fg);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.m-downloads-subtitle {
+  font-size: 13px;
+  color: var(--fg3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
 .m-transfers-toolbar {
   display: flex;
   align-items: center;
@@ -1079,6 +1146,7 @@
   background: var(--bg);
   animation: m-slide-in 0.22s ease;
 }
+.m-screen-overlay-pushed { z-index: 145; }
 
 /* ── Mobile toast positioning ── */
 .m-app .toast {
@@ -1090,6 +1158,230 @@
   padding: 12px 16px;
   border-radius: 14px;
   font-size: 14px;
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   Liquid Glass + Shadowrocket-inspired iOS polish
+   Translucent material chrome, grouped glass cards and a floating tab bar.
+   ═══════════════════════════════════════════════════════════════ */
+.m-app {
+  --m-glass: color-mix(in srgb, var(--bg2) 66%, transparent);
+  --m-glass-strong: color-mix(in srgb, var(--bg2) 80%, transparent);
+  --m-glass-soft: color-mix(in srgb, var(--bg2) 52%, transparent);
+  --m-card-glass: color-mix(in srgb, var(--bg2) 78%, transparent);
+  --m-card-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.5), rgba(255, 255, 255, 0.12));
+  --m-glass-border: color-mix(in srgb, #ffffff 62%, transparent);
+  --m-glass-hairline: color-mix(in srgb, var(--fg) 9%, transparent);
+  --m-glass-fill: color-mix(in srgb, var(--fg) 5%, transparent);
+  --m-press: color-mix(in srgb, var(--fg) 7%, transparent);
+  --m-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.72);
+  --m-glass-shadow: 0 10px 28px rgba(20, 20, 25, 0.10), 0 2px 8px rgba(20, 20, 25, 0.06);
+  --m-glass-shadow-strong: 0 20px 56px rgba(20, 20, 25, 0.18), 0 4px 16px rgba(20, 20, 25, 0.08);
+  --m-glass-blur: blur(20px) saturate(160%);
+  --m-ambient:
+    radial-gradient(120% 75% at 8% -10%, color-mix(in srgb, var(--ac) 20%, transparent), transparent 58%),
+    radial-gradient(90% 65% at 105% 8%, color-mix(in srgb, var(--ac2) 16%, transparent), transparent 55%),
+    radial-gradient(100% 70% at 50% 112%, color-mix(in srgb, var(--ac) 12%, transparent), transparent 60%);
+  background: var(--m-ambient), var(--bg);
+}
+[data-theme="dark"] .m-app {
+  --m-glass: color-mix(in srgb, var(--bg2) 58%, transparent);
+  --m-glass-strong: color-mix(in srgb, var(--bg2) 72%, transparent);
+  --m-glass-soft: color-mix(in srgb, var(--bg2) 44%, transparent);
+  --m-card-glass: color-mix(in srgb, var(--bg2) 72%, transparent);
+  --m-card-sheen: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(255, 255, 255, 0.03));
+  --m-glass-border: rgba(255, 255, 255, 0.16);
+  --m-glass-hairline: rgba(255, 255, 255, 0.10);
+  --m-glass-fill: rgba(255, 255, 255, 0.08);
+  --m-press: rgba(255, 255, 255, 0.11);
+  --m-glass-highlight: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+  --m-glass-shadow: 0 12px 32px rgba(0, 0, 0, 0.32), 0 2px 8px rgba(0, 0, 0, 0.24);
+  --m-glass-shadow-strong: 0 26px 64px rgba(0, 0, 0, 0.5), 0 4px 18px rgba(0, 0, 0, 0.34);
+}
+
+.m-home,
+.m-workspace,
+.m-files,
+.m-content,
+.m-splash { background: transparent; }
+.m-screen-overlay,
+.m-form-screen { background: var(--m-ambient), var(--bg); }
+
+/* Chrome: translucent material bars with a glass rim */
+.m-topbar,
+.m-form-head,
+.m-files-top,
+.m-path-bar {
+  -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
+  background: var(--m-glass);
+  border-bottom: 1px solid var(--m-glass-hairline);
+  box-shadow: var(--m-glass-highlight);
+}
+.m-topbar,
+.m-form-head { background: var(--m-glass-strong); }
+
+/* Floating liquid-glass tab bar */
+.m-tabbar {
+  margin: 0 10px calc(env(safe-area-inset-bottom) + 6px);
+  padding: 6px;
+  border-radius: 28px;
+  background: var(--m-glass-strong);
+  -webkit-backdrop-filter: var(--m-glass-blur);
+  backdrop-filter: var(--m-glass-blur);
+  border: 1px solid var(--m-glass-border);
+  box-shadow: var(--m-glass-highlight), var(--m-glass-shadow-strong);
+  overflow: visible;
+}
+.m-tabbar button {
+  border-radius: 22px;
+  min-height: 50px;
+  transition: background 0.16s ease, color 0.16s ease, transform 0.12s ease;
+}
+.m-tabbar button.active {
+  color: var(--ac);
+  background: color-mix(in srgb, var(--ac) 14%, transparent);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.25);
+}
+.m-tabbar button:active { background: var(--m-press); }
+.m-tabbar button.active:active { background: color-mix(in srgb, var(--ac) 20%, transparent); }
+
+/* Grouped glass cards (Shadowrocket inset-grouped feel) */
+.m-card-list:not(.m-transfer-list),
+.m-downloads-row,
+.m-transfer-item,
+.m-file-row-wrap,
+.m-file-row.parent,
+.m-empty {
+  /* No per-row backdrop-filter: blurring every row in a long list stalls iOS. */
+  background: var(--m-card-sheen), var(--m-card-glass);
+  border: 1px solid var(--m-glass-border);
+  box-shadow: var(--m-glass-highlight), var(--m-glass-shadow);
+}
+.m-card-list:not(.m-transfer-list) { border-radius: 18px; }
+.m-downloads-row { border-radius: 18px; }
+.m-transfer-item,
+.m-file-row-wrap,
+.m-file-row.parent { border-radius: 16px; }
+.m-empty { border-style: solid; border-radius: 20px; }
+.m-downloads-row:active,
+.m-conn-main:active,
+.m-file-row:active,
+.m-file-more:active,
+.m-action-item:active,
+.m-topbar-action:active,
+.m-tool-btn:active { background: var(--m-press); }
+
+/* Glass accent icons */
+.m-downloads-icon,
+.m-conn-avatar,
+.m-transfer-dir,
+.m-empty-icon,
+.m-file-icon {
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 12px color-mix(in srgb, var(--ac) 14%, transparent);
+}
+.m-downloads-icon { background: color-mix(in srgb, var(--ac) 16%, transparent); }
+.m-transfer-dir.download { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 12px color-mix(in srgb, var(--ac) 14%, transparent); }
+.m-transfer-dir.upload { box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 4px 12px color-mix(in srgb, var(--grn) 14%, transparent); }
+.m-file-icon { box-shadow: none; }
+
+/* Glass controls */
+.m-btn-ghost,
+.m-home-icon-btn,
+.m-icon-btn {
+  background: var(--m-glass);
+  border: 1px solid var(--m-glass-border);
+  box-shadow: var(--m-glass-highlight), 0 4px 14px rgba(20, 20, 25, 0.09);
+}
+.m-home-icon-btn { border-radius: 50%; }
+.m-btn-primary {
+  background: linear-gradient(180deg, color-mix(in srgb, #ffffff 18%, var(--ac)), var(--ac));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.35), 0 6px 18px color-mix(in srgb, var(--ac) 30%, transparent);
+}
+.m-seg {
+  background: var(--m-glass-fill);
+  border: 1px solid var(--m-glass-hairline);
+  border-radius: 14px;
+}
+.m-seg-btn { border-radius: 11px; }
+.m-seg-btn.active {
+  background: var(--m-glass-strong);
+  box-shadow: var(--m-glass-highlight), 0 2px 8px rgba(20, 20, 25, 0.10);
+}
+.m-field input {
+  background: var(--m-card-glass);
+  border: 1px solid var(--m-glass-border);
+  box-shadow: inset 0 1px 2px rgba(20, 20, 25, 0.05), var(--m-glass-highlight);
+}
+.m-field input:focus {
+  border-color: var(--ac);
+  box-shadow: 0 0 0 3px var(--accent-soft), var(--m-glass-highlight);
+}
+
+/* Terminal key bar: dark glass keys over the terminal */
+.m-keybar {
+  background: color-mix(in srgb, #1c1c1e 82%, transparent);
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+.m-key {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  border-radius: 12px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.18), rgba(255, 255, 255, 0.09));
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.15), 0 2px 6px rgba(0, 0, 0, 0.18);
+}
+.m-key:active { background: rgba(255, 255, 255, 0.26); }
+
+/* Glass sheets and dialogs — never nest backdrop-filter inside a blurred
+   overlay; WebKit stalls the compositor when both layers blur each other. */
+.m-overlay {
+  background: rgba(0, 0, 0, 0.32);
+}
+.m-overlay-solid {
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  background: color-mix(in srgb, var(--bg) 90%, transparent);
+}
+.m-sheet {
+  background: color-mix(in srgb, var(--bg2) 86%, transparent);
+  -webkit-backdrop-filter: blur(24px) saturate(165%);
+  backdrop-filter: blur(24px) saturate(165%);
+  border: 1px solid var(--m-glass-border);
+  border-radius: 28px;
+  box-shadow: var(--m-glass-highlight), var(--m-glass-shadow-strong);
+}
+.m-overlay-bottom .m-sheet { border-radius: 28px 28px 0 0; }
+.m-sheet-handle { background: color-mix(in srgb, var(--fg) 22%, transparent); }
+.m-action-list {
+  background: var(--m-glass-fill);
+  border: 1px solid var(--m-glass-hairline);
+  border-radius: 18px;
+}
+.m-action-cancel {
+  background: var(--m-glass);
+  border: 1px solid var(--m-glass-border);
+  border-radius: 18px;
+  box-shadow: var(--m-glass-highlight), var(--m-glass-shadow);
+}
+.m-hostkey-meta {
+  background: var(--m-glass-fill);
+  border: 1px solid var(--m-glass-hairline);
+}
+
+/* Floating glass toast */
+.m-app .toast {
+  -webkit-backdrop-filter: blur(20px) saturate(160%);
+  backdrop-filter: blur(20px) saturate(160%);
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 14px 36px rgba(0, 0, 0, 0.28);
+  bottom: calc(env(safe-area-inset-bottom) + 88px);
+}
+
+.m-app button:focus-visible {
+  outline: 2px solid var(--ac);
+  outline-offset: 2px;
 }
 
 @keyframes m-spin { to { transform: rotate(360deg); } }
@@ -1115,3 +1407,34 @@
   .m-spinner,
   .m-inline-spinner { animation-duration: 1.6s; }
 }
+
+/* Paired Mac and its saved IPs */
+.m-link-refresh {
+  display: inline-flex; gap: 5px; align-items: center; justify-content: center;
+  padding: 10px 6px; margin: -8px 0; font-size: 13px; border: 0; color: var(--ac); background: transparent;
+}
+.m-link-refresh:disabled { opacity: .6; }
+.m-link-spinning { animation: m-spin 1s linear infinite; }
+.m-link-spacer { width: 68px; }
+.m-desktop-link > .m-field-hint { margin-top: 8px; overflow-wrap: anywhere; }
+.m-link-target .m-conn-main { padding-right: 16px; }
+.m-link-target .m-conn-main:disabled { opacity: 1; }
+.m-link-target .m-conn-name { font-family: ui-monospace, monospace; font-size: 15px; white-space: normal; overflow-wrap: anywhere; }
+.m-link-target .m-link-state { font-size: 13px; flex-shrink: 0; color: var(--fg2); }
+.m-link-target[data-state="可连接"] .m-link-state, .m-link-online { color: var(--grn); }
+.m-link-target[data-state="可连接"] .m-conn-avatar { background: color-mix(in srgb, var(--grn) 14%, transparent); color: var(--grn); }
+.m-link-target[data-state="断开"] .m-conn-avatar,
+.m-link-target[data-state="断开"] .m-link-state, .m-link-offline { color: #858b93; }
+.m-link-target[data-state="断开"] .m-conn-avatar { background: rgb(134 141 149 / 12%); }
+.m-link-target[data-state="断开"] .m-conn-name { color: var(--fg3); }
+.m-link-device[data-online="false"] .m-conn-avatar { color: #858b93; background: rgb(134 141 149 / 12%); }
+.m-link-details { padding: 16px; overflow-wrap: anywhere; flex-shrink: 0; }
+.m-link-details p { color: var(--fg2); font-size: 14px; line-height: 1.5; }
+.m-link-details strong { display: block; margin: 4px 0 10px; }
+.m-link-details p + p { margin-top: 8px; }
+.m-link-details p[role=status] { color: var(--red); }
+.m-link-details .link-mode-picker span { min-height: 42px; font-size: 15px; }
+.m-link-device .m-conn-detail, .m-link-target .m-conn-detail, .m-topbar-sub { font-variant-numeric: tabular-nums; }
+.m-link-device[data-online="true"] .m-conn-detail { color: var(--grn); }
+.m-app .m-link-forget { color: var(--red); }
+.m-field input:read-only { color: var(--fg2); }

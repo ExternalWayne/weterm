@@ -1,6 +1,7 @@
-import { normalizeHost, parseQuickConnection, validateConnection } from "../logic";
+import { createId, normalizeHost, parseQuickConnection, validateConnection } from "../logic";
 import { useState, useEffect } from "react";
 import { ask } from "@tauri-apps/plugin-dialog";
+import { version } from "../../package.json";
 import { isMacLike } from "../platform";
 import { Copy, Folder, Info, Mail, Plus, Radio, RotateCw, Settings, X } from "lucide-react";
 import type { SessionConfig, SavedConnection } from "../types";
@@ -94,7 +95,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
     const problem = validateConnection(host, user, port, auth, key);
     if (problem) { setErr(problem); return; }
     setBusy(true); setErr("");
-    const id = crypto.randomUUID();
+    const id = createId();
     const normalizedHost = normalizeHost(host);
     const normalizedUser = user.trim();
     const cfg: SessionConfig = {
@@ -123,6 +124,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
   const useQuickConnect = () => {
     try {
       const parsed = parseQuickConnection(quick);
+      resetForm();
       setUser(parsed.user); setHost(parsed.host); setPort(parsed.port);
       setNickname(`${parsed.user}@${parsed.host}`); setErr(""); setQuick("");
     } catch (e) { setErr(String(e)); }
@@ -144,7 +146,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <Info size={14} /> About Weterm
           </div>
           <div className="brand-menu-sep" />
-          <div className="brand-menu-item muted">Weterm v1.1.0 - Neilos</div>
+          <div className="brand-menu-item muted">Weterm v{version} - Neilos</div>
         </SpringSurface>
       </div>
       <div className="topbar-tabs" role="tablist" aria-label="SSH sessions">
@@ -216,7 +218,7 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
           </div>
         </div>
         <div className="fg"><label>Auth</label>
-          <select value={auth} onChange={e => setAuth(e.target.value as any)}>
+          <select value={auth} onChange={e => { setAuth(e.target.value as SessionConfig["authType"]); setPass(""); }}>
             <option value="password">Password</option>
             <option value="key">Key</option>
             <option value="agent">Agent</option>
@@ -254,8 +256,12 @@ export default function TopBar({ sessions, tabNumbers, activeId, prefillConn, hi
             <img src="/weterm-blink.gif" alt="" style={{ width: 36, height: 36, borderRadius: 9 }} />
             <h3 style={{ margin: 0 }}>Weterm</h3>
           </div>
-          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version 1.1.0</p>
+          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-lg)", margin: "4px 0" }}>Version {version}</p>
           <p style={{ color: "var(--ac)", fontSize: "var(--fs-md)", margin: "4px 0", fontWeight: "var(--fw-title)" }}>Neilos</p>
+          <p style={{ color: "var(--fg2)", fontSize: "var(--fs-sm)", margin: "10px auto", lineHeight: 1.5 }}>
+            SSH terminals and SFTP files in one window.
+            {isMacLike() && " Pair your iPhone in Settings → 手机连接 to reach saved SSH addresses through this Mac."}
+          </p>
           <div style={{ height: 1, background: "var(--glass-hairline)", margin: "12px 0" }} />
           <p style={{ color: "var(--fg3)", fontSize: "var(--fs-sm)", margin: "4px 0" }}>© 2025 Benz lau</p>
           <p style={{ color: "var(--fg3)", fontSize: "var(--fs-sm)", margin: "4px 0" }}>weterm@foxmail.com</p>

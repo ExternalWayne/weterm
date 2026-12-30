@@ -2351,6 +2351,38 @@ body { font-weight: var(--fw-body); }
 }
 .settings-row { padding: 5px 0; font-size: var(--fs-md); color: var(--fg2); }
 .settings-num { height: 30px; border-radius: 10px; background: var(--fill); }
+.desktop-link { min-width: 0; }
+.desktop-link-head, .desktop-link-actions { display: flex; align-items: center; gap: 8px; }
+.desktop-link-head svg { color: var(--ac); }
+.desktop-link-head span { margin-left: auto; color: var(--fg3); font-size: var(--fs-sm); }
+.desktop-link p { margin: 8px 0; font-size: var(--fs-sm); color: var(--fg2); line-height: 1.55; overflow-wrap: anywhere; }
+.desktop-link [role=alert] { color: var(--red); }
+.desktop-link-label { display: block; font-size: var(--fs-sm); color: var(--fg2); }
+.desktop-link-label textarea {
+  display: block; width: 100%; min-height: 58px; resize: vertical; padding: 8px 10px;
+  margin: 6px 0 10px; border-radius: 10px; background: var(--fill);
+  border: 1px solid var(--glass-hairline); color: var(--fg); font: 12px/1.6 ui-monospace, monospace;
+}
+.desktop-link-url { font: 12px/1.6 ui-monospace, monospace; overflow-wrap: anywhere; }
+.link-mode-picker {
+  display: flex; align-items: stretch; gap: 3px; margin: 12px 0 10px;
+  padding: 3px; background: var(--fill-strong); border-radius: 11px;
+}
+.link-mode-picker label { flex: 1; position: relative; min-width: 0; }
+.link-mode-picker input { position: absolute; inset: 0; margin: 0; width: 100%; height: 100%; opacity: 0; cursor: pointer; }
+.link-mode-picker span {
+  display: grid; place-items: center; min-height: 30px; color: var(--fg2);
+  font-size: 13px; font-weight: 550; border-radius: 8px; pointer-events: none;
+}
+.link-mode-picker label[data-selected="true"] span { color: var(--fg); background: var(--card); box-shadow: var(--shadow-1); }
+.link-mode-picker input:focus-visible + span { outline: 2px solid var(--ac); }
+.link-mode-picker input:disabled + span { opacity: .65; }
+.desktop-link input.settings-num { width: 100%; min-width: 0; text-align: left; font-family: ui-monospace, monospace; }
+.desktop-link .btn { display: inline-flex; align-items: center; justify-content: center; gap: 5px; white-space: nowrap; }
+.desktop-link-code { text-align: center; }
+.desktop-link-code svg { display: block; margin: 10px auto; border-radius: 10px; }
+.desktop-link-code p { margin: 4px 0; }
+.desktop-link-actions { margin-top: 10px; }
 .font-selector-trigger {
   height: 28px;
   padding: 0 10px;

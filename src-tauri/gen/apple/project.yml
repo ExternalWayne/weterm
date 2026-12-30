@@ -53,11 +53,12 @@ targets:
           - UIInterfaceOrientationPortraitUpsideDown
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
-        CFBundleShortVersionString: 1.1.5
-        CFBundleVersion: "1.1.5"
+        CFBundleShortVersionString: 1.2.0
+        CFBundleVersion: "1.2.0"
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
         NSLocalNetworkUsageDescription: Weterm connects to SSH and SFTP servers on your local network.
+        NSCameraUsageDescription: 扫描 Mac 上的 WeTerm 二维码以配对这台设备。
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: true
     entitlements:
@@ -80,10 +81,13 @@ targets:
       - framework: libapp.a
         embed: false
       - sdk: CoreGraphics.framework
+      - sdk: AVFoundation.framework
       - sdk: Metal.framework
       - sdk: MetalKit.framework
       - sdk: QuartzCore.framework
       - sdk: Security.framework
+      - sdk: SystemConfiguration.framework
+      - sdk: libresolv.tbd
       - sdk: libz.tbd
       - sdk: UIKit.framework
       - sdk: WebKit.framework

@@ -1,5 +1,5 @@
 import { useCallback, useSyncExternalStore } from "react";
-import { ArrowDown, ArrowUp, CheckCircle2, CircleSlash, X, AlertCircle } from "lucide-react";
+import { ArrowDown, ArrowUp, CheckCircle2, ChevronRight, CircleSlash, FolderOpen, X, AlertCircle } from "lucide-react";
 import { progressStore } from "../progressStore";
 import { pathBaseName } from "../platform";
 import type { MobileTransfer } from "./types";
@@ -23,10 +23,12 @@ export default function MobileTransfers({
   transfers,
   onCancel,
   onClearFinished,
+  onOpenDownloadsFolder,
 }: {
   transfers: MobileTransfer[];
   onCancel: (id: string) => void;
   onClearFinished: () => void;
+  onOpenDownloadsFolder?: () => void;
 }) {
   const subscribe = useCallback((cb: () => void) => progressStore.subscribe(cb), []);
   const getSnapshot = useCallback(() => progressStore.getSnapshot(), []);
@@ -35,6 +37,23 @@ export default function MobileTransfers({
 
   return (
     <div className="m-transfers">
+      {onOpenDownloadsFolder && (
+        <div className="m-transfers-downloads">
+          <button
+            type="button"
+            className="m-downloads-row"
+            onClick={onOpenDownloadsFolder}
+            aria-label="Open Downloads folder"
+          >
+            <span className="m-downloads-icon"><FolderOpen size={20} /></span>
+            <span className="m-downloads-text">
+              <span className="m-downloads-title">Open Downloads Folder</span>
+              <span className="m-downloads-subtitle">On My iPhone</span>
+            </span>
+            <ChevronRight size={18} className="m-chevron" aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {finished.length > 0 && (
         <div className="m-transfers-toolbar">
           <span>{finished.length} finished</span>

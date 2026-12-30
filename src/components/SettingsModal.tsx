@@ -7,6 +7,7 @@ import type { AppSettings } from "../types";
 import { showToast } from "../toastStore";
 import { isMacLike, defaultMonoFontStack } from "../platform";
 import { Modal } from "../ui/spring";
+import DesktopLinkSettings from "./DesktopLinkSettings";
 
 interface Props {
   show: boolean;
@@ -236,6 +237,7 @@ export default function SettingsModal({ show, settings, onUpdate, onClose, onRes
       </div>
 
       <div className="settings-body">
+          {show && isMacLike() && <DesktopLinkSettings />}
           {/* Right Panel */}
           <fieldset className="settings-group">
             <legend>Right Panel</legend>

@@ -51,6 +51,37 @@ fn connect_tcp(host: &str, port: u16) -> Result<TcpStream, String> {
     Err(format!("TCP connect {host}:{port}: {last_error}"))
 }
 
+#[derive(Clone)]
+pub enum SshRoute {
+    Direct,
+    #[cfg(any(target_os = "ios", all(target_os = "macos", test)))]
+    Desktop(Arc<crate::desktop_link::phone::PhoneRoute>),
+}
+
+impl SshRoute {
+    fn handshake(&self, host: &str, port: u16) -> Result<Session, String> {
+        let mut session = Session::new().map_err(|e| e.to_string())?;
+        match self {
+            Self::Direct => session.set_tcp_stream(connect_tcp(host, port)?),
+            #[cfg(any(target_os = "ios", all(target_os = "macos", test)))]
+            Self::Desktop(route) => session.set_tcp_stream(route.socket(host, port)?),
+        }
+        session.set_timeout(SSH_TIMEOUT_MS);
+        session.handshake().map_err(|e| format!("Handshake: {e}"))?;
+        Ok(session)
+    }
+
+    // Two private networks may have the same IP:port and different keys.
+    fn known_hosts(&self) -> Result<std::path::PathBuf, String> {
+        let path = known_hosts_path()?;
+        match self {
+            Self::Direct => Ok(path),
+            #[cfg(any(target_os = "ios", all(target_os = "macos", test)))]
+            Self::Desktop(route) => Ok(path.with_file_name(format!("known_hosts.{}", route.desktop_id()))),
+        }
+    }
+}
+
 fn known_hosts_path() -> Result<std::path::PathBuf, String> {
     let dir = super::data_dir()?;
     std::fs::create_dir_all(&dir).map_err(|e| format!("mkdir .weterm: {}", e))?;
@@ -78,6 +109,7 @@ pub struct HostKeyProbe {
 }
 
 struct PendingHostKey {
+    path: std::path::PathBuf,
     host: String,
     port: u16,
     key: Vec<u8>,
@@ -95,21 +127,15 @@ pub struct HostKeyTrustManager {
 }
 
 impl HostKeyTrustManager {
-    pub fn probe(&self, host: &str, port: u16) -> Result<HostKeyProbe, String> {
-        let tcp = connect_tcp(host, port)?;
-        let mut session = Session::new().map_err(|e| e.to_string())?;
-        session.set_tcp_stream(tcp);
-        session.set_timeout(SSH_TIMEOUT_MS);
-        session
-            .handshake()
-            .map_err(|e| format!("Handshake: {e}"))?;
+    pub fn probe(&self, host: &str, port: u16, route: &SshRoute) -> Result<HostKeyProbe, String> {
+        let session = route.handshake(host, port)?;
         let (key, key_type) = session
             .host_key()
             .ok_or_else(|| "No host key received from server".to_string())?;
         let key = key.to_vec();
         let fingerprint = host_key_fingerprint(&session)?;
         let key_type_name = host_key_type_name(key_type).to_string();
-        let path = known_hosts_path()?;
+        let path = route.known_hosts()?;
         let known = {
             let _guard = KNOWN_HOSTS_LOCK.lock().map_err(|e| e.to_string())?;
             let mut kh = session
@@ -145,6 +171,7 @@ impl HostKeyTrustManager {
         pending.insert(
             challenge_id.clone(),
             PendingHostKey {
+                path,
                 host: host.to_string(),
                 port,
                 key,
@@ -179,7 +206,7 @@ impl HostKeyTrustManager {
         }
 
         let _guard = KNOWN_HOSTS_LOCK.lock().map_err(|e| e.to_string())?;
-        let path = known_hosts_path()?;
+        let path = pending.path;
         let mut kh = pending
             .session
             .known_hosts()
@@ -256,12 +283,12 @@ fn base64_without_padding(input: &[u8]) -> String {
 
 /// Authentication is strictly downstream of an explicit first-use decision.
 /// This check never adds unknown keys to disk.
-fn verify_host_key(session: &Session, host: &str, port: u16) -> Result<(), String> {
+fn verify_host_key(session: &Session, host: &str, port: u16, route: &SshRoute) -> Result<(), String> {
     let _guard = KNOWN_HOSTS_LOCK.lock().map_err(|e| e.to_string())?;
     let mut kh = session
         .known_hosts()
         .map_err(|e| format!("known_hosts: {e}"))?;
-    let path = known_hosts_path()?;
+    let path = route.known_hosts()?;
     read_known_hosts(&mut kh, &path)?;
     let (key, _) = session
         .host_key()
@@ -361,15 +388,10 @@ fn open_authenticated_session(
     username: &str,
     password: Option<&str>,
     key_path: Option<&str>,
+    route: &SshRoute,
 ) -> Result<Session, String> {
-    let tcp = connect_tcp(host, port)?;
-    let mut session = Session::new().map_err(|e| e.to_string())?;
-    session.set_tcp_stream(tcp);
-    session.set_timeout(SSH_TIMEOUT_MS);
-    session
-        .handshake()
-        .map_err(|e| format!("Handshake: {e}"))?;
-    verify_host_key(&session, host, port)?;
+    let session = route.handshake(host, port)?;
+    verify_host_key(&session, host, port, route)?;
     if let Some(k) = key_path {
         let expanded = super::resolve_tilde(k);
         session
@@ -394,6 +416,7 @@ fn open_authenticated_session(
 /// Because the main session is used for terminal I/O, transfers on a separate
 /// connection never block typing or terminal output.
 pub struct SftpSession {
+    route: SshRoute,
     // Kept for teardown in integration tests; the SFTP subsystem owns its own
     // reference to the underlying session.
     #[allow(dead_code)]
@@ -412,19 +435,49 @@ pub struct SftpSession {
 }
 
 impl SftpSession {
+    /// Called only after the interactive SSH login succeeds. The transfer and
+    /// browsing sessions still verify the host key and authenticate separately.
+    pub fn connect_pair(
+        host: &str,
+        port: u16,
+        username: &str,
+        password: Option<&str>,
+        key_path: Option<&str>,
+        route: &SshRoute,
+    ) -> Result<(Self, Self), String> {
+        let open = || Self::connect(host, port, username, password, key_path, route);
+        // On a mobile link, each handshake costs several phone-to-Mac round
+        // trips. Overlap the two independent QUIC streams, joining both before
+        // publishing either session. Leave native TCP connection order intact.
+        #[cfg(any(target_os = "ios", all(target_os = "macos", test)))]
+        if matches!(route, SshRoute::Desktop(_)) {
+            return std::thread::scope(|scope| {
+                let Ok(transfer) = std::thread::Builder::new().spawn_scoped(scope, open) else {
+                    return Ok((open()?, open()?));
+                };
+                let browse = open();
+                let transfer = transfer.join().map_err(|_| "SFTP startup failed")??;
+                Ok((transfer, browse?))
+            });
+        }
+        Ok((open()?, open()?))
+    }
+
     pub fn connect(
         host: &str,
         port: u16,
         username: &str,
         password: Option<&str>,
         key_path: Option<&str>,
+        route: &SshRoute,
     ) -> Result<Self, String> {
-        let session = open_authenticated_session(host, port, username, password, key_path)
+        let session = open_authenticated_session(host, port, username, password, key_path, route)
             .map_err(|e| format!("SFTP {e}"))?;
         let sftp = session.sftp().map_err(|e| {
             format!("Cannot start SFTP subsystem: {e}. Check that SFTP is enabled on the server.")
         })?;
         Ok(SftpSession {
+            route: route.clone(),
             session,
             sftp: Mutex::new(sftp),
             exec_session: Mutex::new(None),
@@ -448,6 +501,7 @@ impl SftpSession {
                 &self.username,
                 self.password.as_deref(),
                 self.key_path.as_deref(),
+                &self.route,
             )
             .map_err(|e| format!("Exec {e}"))?;
             *guard = Some(session);
@@ -525,6 +579,7 @@ impl TransferManager {
         transfer_id: &str,
         app: &AppHandle,
         cancel: &Arc<AtomicBool>,
+        overwrite: bool,
     ) -> Result<u64, String> {
         let sftp = sess.transfer_sftp(cancel)?;
         if sftp
@@ -550,6 +605,7 @@ impl TransferManager {
             remote,
             Path::new(local),
             cancel,
+            overwrite,
             |n| progress.update(n, false),
         )?;
         progress.update(written, true);
@@ -563,6 +619,7 @@ impl TransferManager {
         transfer_id: &str,
         app: &AppHandle,
         cancel: &Arc<AtomicBool>,
+        overwrite: bool,
     ) -> Result<u64, String> {
         let sftp = sess.transfer_sftp(cancel)?;
         if std::fs::symlink_metadata(local)
@@ -570,19 +627,21 @@ impl TransferManager {
             .file_type()
             .is_symlink()
         {
-            upload_link(&sftp, Path::new(local), Path::new(remote), cancel)?;
+            upload_new_link(&sftp, Path::new(local), Path::new(remote), cancel)?;
             Progress::new(app, transfer_id, 0).update(0, true);
             return Ok(0);
         }
         let total = std::fs::metadata(local).map_err(|e| e.to_string())?.len();
         let mut progress = Progress::new(app, transfer_id, total);
         let mut reader = std::fs::File::open(local).map_err(|e| e.to_string())?;
+        let mode = local_file_mode(&reader.metadata().map_err(|e| e.to_string())?);
         let written = upload_one_with_mode(
             &sftp,
             &mut reader,
             remote,
             cancel,
-            local_file_mode(&std::fs::metadata(local).map_err(|e| e.to_string())?),
+            mode,
+            overwrite,
             |n| progress.update(n, false),
         )?;
         progress.update(written, true);
@@ -632,12 +691,20 @@ impl TransferManager {
         transfer_id: &str,
         app: &AppHandle,
         cancel: &Arc<AtomicBool>,
+        exclusive_root: bool,
     ) -> Result<u64, String> {
         let mut progress = Progress::new(app, transfer_id, 0);
-        let written = upload_tree(sess, local_dir, remote_dir, cancel, |done, total| {
-            progress.total = total;
-            progress.update(done, false);
-        })?;
+        let written = if exclusive_root {
+            upload_tree_new(sess, local_dir, remote_dir, cancel, |done, total| {
+                progress.total = total;
+                progress.update(done, false);
+            })?
+        } else {
+            upload_tree(sess, local_dir, remote_dir, cancel, |done, total| {
+                progress.total = total;
+                progress.update(done, false);
+            })?
+        };
         progress.update(written, true);
         Ok(written)
     }
@@ -652,49 +719,26 @@ fn download_new_destination(
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<u64, String> {
+    if is_dir {
+        return download_tree(sess, remote, destination, cancel, progress);
+    }
     let destination = Path::new(destination);
     super::file_ops::ensure_destination_absent(destination)?;
     let parent = destination.parent().ok_or("Download destination has no parent")?;
     local_transfer_directory(parent)?;
-    let staging = parent.join(format!(".weterm-{}.part", super::file_ops::unique_suffix()));
-    let staging_str = staging.to_str().ok_or("Invalid staging path")?;
-
-    let result = if is_dir {
-        download_tree(sess, remote, staging_str, cancel, &mut progress)
-    } else {
-        let sftp = sess.transfer_sftp(cancel)?;
-        let kind = sftp
-            .lstat(Path::new(remote))
-            .map_err(|e| format!("Inspect remote item {remote}: {e}"))?;
-        if kind.perm.unwrap_or(0) & 0o170000 == 0o120000 {
-            download_link(&sftp, Path::new(remote), &staging, cancel)?;
-            progress(0, 0);
-            Ok(0)
-        } else {
-            let total = kind.size.unwrap_or(0);
-            let written = download_one(&sftp, remote, &staging, cancel, |done| progress(done, total))?;
-            progress(written, total);
-            Ok(written)
-        }
-    };
-
-    match result {
-        Ok(written) => {
-            if cancel.load(Ordering::Relaxed) {
-                super::file_ops::remove_local_item(&staging);
-                return Err("Cancelled".into());
-            }
-            if let Err(error) = super::file_ops::rename_noreplace(&staging, destination) {
-                super::file_ops::remove_local_item(&staging);
-                return Err(format!("Commit download to {}: {error}", destination.display()));
-            }
-            Ok(written)
-        }
-        Err(error) => {
-            super::file_ops::remove_local_item(&staging);
-            Err(error)
-        }
+    let sftp = sess.transfer_sftp(cancel)?;
+    let kind = sftp
+        .lstat(Path::new(remote))
+        .map_err(|e| format!("Inspect remote item {remote}: {e}"))?;
+    if kind.perm.unwrap_or(0) & 0o170000 == 0o120000 {
+        download_link(&sftp, Path::new(remote), destination, cancel)?;
+        progress(0, 0);
+        return Ok(0);
     }
+    let total = kind.size.unwrap_or(0);
+    let written = download_one(&sftp, remote, destination, cancel, false, |done| progress(done, total))?;
+    progress(written, total);
+    Ok(written)
 }
 
 fn download_one(
@@ -702,9 +746,14 @@ fn download_one(
     remote: &str,
     local: &Path,
     cancel: &AtomicBool,
+    overwrite: bool,
     progress: impl FnMut(u64),
 ) -> Result<u64, String> {
-    super::file_ops::ensure_destination_absent(local)?;
+    if !overwrite {
+        super::file_ops::ensure_destination_absent(local)?;
+    } else if let Ok(meta) = std::fs::symlink_metadata(local) {
+        if !meta.is_file() { return Err("Only regular files can be replaced".into()); }
+    }
     let mut reader = sftp.open(Path::new(remote)).map_err(|e| e.to_string())?;
     let mut replacement = super::file_ops::LocalReplacement::new(local)?;
     let written =
@@ -724,7 +773,8 @@ fn download_one(
             .set_permissions(std::fs::Permissions::from_mode(mode & 0o777))
             .map_err(|e| format!("Set local file permissions: {e}"))?;
     }
-    replacement.commit_new()?;
+    if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
+    if overwrite { replacement.commit()?; } else { replacement.commit_new()?; }
     Ok(written)
 }
 
@@ -735,7 +785,7 @@ pub fn upload_one(
     cancel: &AtomicBool,
     progress: impl FnMut(u64),
 ) -> Result<u64, String> {
-    upload_one_with_mode(sftp, reader, remote, cancel, None, progress)
+    upload_one_with_mode(sftp, reader, remote, cancel, None, true, progress)
 }
 
 fn upload_one_with_mode(
@@ -744,6 +794,7 @@ fn upload_one_with_mode(
     remote: &str,
     cancel: &AtomicBool,
     source_mode: Option<u32>,
+    overwrite: bool,
     progress: impl FnMut(u64),
 ) -> Result<u64, String> {
     use ssh2::{OpenFlags, OpenType};
@@ -753,15 +804,17 @@ fn upload_one_with_mode(
         .ok_or("No parent")?
         .join(format!(".weterm-{}.part", super::file_ops::unique_suffix()));
     let existing = sftp.lstat(destination).ok();
+    if !overwrite && existing.is_some() { return Err(remote_destination_exists(destination)); }
     if existing
         .as_ref()
         .is_some_and(|s| s.perm.unwrap_or(0) & 0o170000 == 0o120000)
     {
         return Err("Refusing to replace a symbolic link. Open its target instead.".into());
     }
-    let temp_mode = source_mode
-        .map(|m| ((m & 0o777) | 0o600) as i32)
-        .unwrap_or(0o644);
+    if existing.as_ref().is_some_and(|item| !item.is_file()) {
+        return Err("Only regular files can be replaced".into());
+    }
+    let temp_mode = 0o600;
     let mut writer = sftp
         .open_mode(
             &temp,
@@ -772,9 +825,8 @@ fn upload_one_with_mode(
         .map_err(|e| e.to_string())?;
     let result = (|| {
         let written = super::file_ops::copy_cancelled(reader, &mut writer, cancel, progress)?;
-        let final_mode = source_mode
-            .map(|mode| mode & 0o777)
-            .or_else(|| existing.as_ref().and_then(|stat| stat.perm.map(|p| p & 0o777)));
+        let final_mode = existing.as_ref().and_then(|stat| stat.perm)
+            .or(source_mode).map(|mode| mode & 0o777);
         if let Some(mode) = final_mode {
             writer
                 .setstat(ssh2::FileStat {
@@ -791,7 +843,14 @@ fn upload_one_with_mode(
         if cancel.load(Ordering::Relaxed) {
             return Err("Cancelled".into());
         }
-        commit_remote_item(sftp, &temp, destination)?;
+        if overwrite {
+            commit_remote_item(sftp, &temp, destination)?;
+        } else {
+            // Never fall back to the overwrite/backup path when a queued
+            // upload collides with another writer at commit time.
+            sftp.rename(&temp, destination, Some(ssh2::RenameFlags::empty()))
+                .map_err(|e| format!("Commit new remote file {}: {e}", destination.display()))?;
+        }
         Ok(written)
     })();
     drop(writer);
@@ -919,47 +978,8 @@ fn download_link(
     link_result.map_err(|e| format!("Create local link {}: {e}", destination.display()))?;
     let result = if cancel.load(Ordering::Relaxed) {
         Err("Cancelled".into())
-    } else if let Ok(existing) = std::fs::symlink_metadata(destination) {
-        if existing.is_dir() {
-            Err(format!(
-                "Destination is a directory: {}",
-                destination.display()
-            ))
-        } else {
-            let backup = parent.join(format!(
-                ".weterm-{}.backup",
-                super::file_ops::unique_suffix()
-            ));
-            match std::fs::rename(destination, &backup) {
-                Err(error) => Err(format!(
-                    "Preserve local link {}: {error}",
-                    destination.display()
-                )),
-                Ok(()) => match std::fs::rename(&temp, destination) {
-                    Ok(()) => {
-                        if let Err(error) = std::fs::remove_file(&backup) {
-                            eprintln!(
-                                "Link replaced, but original backup could not be removed at {}: {error}",
-                                backup.display()
-                            );
-                        }
-                        Ok(())
-                    }
-                    Err(error) => match std::fs::rename(&backup, destination) {
-                        Ok(()) => Err(format!(
-                            "Replace local link failed; original restored: {error}"
-                        )),
-                        Err(restore) => Err(format!(
-                            "Replace local link failed: {error}. Original retained at {} (restore: {restore})",
-                            backup.display()
-                        )),
-                    },
-                },
-            }
-        }
     } else {
-        std::fs::rename(&temp, destination)
-            .map_err(|e| format!("Replace local link {}: {e}", destination.display()))
+        super::file_ops::rename_noreplace(&temp, destination)
     };
     if result.is_err() {
         let _ = std::fs::remove_file(&temp);
@@ -1212,32 +1232,9 @@ impl SshManager {
         username: &str,
         password: Option<&str>,
         key_path: Option<&str>,
+        route: &SshRoute,
     ) -> Result<ManagedConnection, String> {
-        let tcp = connect_tcp(host, port)?;
-        let mut session = Session::new().map_err(|e| e.to_string())?;
-        session.set_tcp_stream(tcp);
-        session.set_timeout(SSH_TIMEOUT_MS);
-        session
-            .handshake()
-            .map_err(|e| format!("Handshake: {}", e))?;
-        verify_host_key(&session, host, port)?;
-        if let Some(k) = key_path {
-            let expanded = super::resolve_tilde(k);
-            session
-                .userauth_pubkey_file(username, None, Path::new(&expanded), password)
-                .map_err(|e| format!("Private key authentication: {e}"))?;
-        } else if let Some(p) = password {
-            session
-                .userauth_password(username, p)
-                .map_err(|e| format!("Password authentication: {e}"))?;
-        } else {
-            session
-                .userauth_agent(username)
-                .map_err(|e| format!("SSH agent: {e}"))?;
-        }
-        if !session.authenticated() {
-            return Err("Auth failed".into());
-        }
+        let session = open_authenticated_session(host, port, username, password, key_path, route)?;
         let mut conn = ManagedConnection {
             session,
             channel: None,
@@ -1277,25 +1274,21 @@ fn download_tree(
     super::file_ops::ensure_destination_absent(destination)?;
     let parent = destination.parent().ok_or("Download destination has no parent")?;
     local_transfer_directory(parent)?;
+    // Own the staging directory before putting anything in it. Only clean
+    // up our own subtree if a download fails or the final name is taken.
     let staging = parent.join(format!(".weterm-{}.part", super::file_ops::unique_suffix()));
-    let result = download_tree_into(sess, remote_dir, staging.to_str().ok_or("Invalid staging path")?, cancel, &mut progress);
-    match result {
-        Ok(written) => {
-            if cancel.load(Ordering::Relaxed) {
-                super::file_ops::remove_local_item(&staging);
-                return Err("Cancelled".into());
-            }
-            if let Err(error) = super::file_ops::rename_noreplace(&staging, destination) {
-                super::file_ops::remove_local_item(&staging);
-                return Err(format!("Commit downloaded folder to {}: {error}", destination.display()));
-            }
-            Ok(written)
-        }
-        Err(error) => {
-            super::file_ops::remove_local_item(&staging);
-            Err(error)
-        }
-    }
+    std::fs::create_dir(&staging).map_err(|e| format!("Create staging directory: {e}"))?;
+    let payload = staging.join("payload");
+    let result = (|| {
+        let path = payload.to_str().ok_or("Invalid staging path")?;
+        let written = download_tree_into(sess, remote_dir, path, cancel, &mut progress)?;
+        if cancel.load(Ordering::Relaxed) { return Err("Cancelled".into()); }
+        super::file_ops::rename_noreplace(&payload, destination)
+            .map_err(|error| format!("Commit download to {}: {error}", destination.display()))?;
+        Ok(written)
+    })();
+    super::file_ops::remove_local_item(&staging);
+    result
 }
 
 fn download_tree_into(
@@ -1344,6 +1337,7 @@ fn download_tree_into(
                 &file.path,
                 &destination,
                 cancel,
+                false,
                 |n| progress(written + n, total),
             )?;
         }
@@ -1385,22 +1379,78 @@ fn ensure_remote_transfer_directory(sftp: &Sftp, path: &Path) -> Result<(), Stri
     Ok(())
 }
 
+fn remote_destination_exists(path: &Path) -> String {
+    format!("Remote destination already exists: {}", path.display())
+}
+
+/// Create a new top-level upload directory. The `mkdir` request is the
+/// exclusive claim: a concurrent writer that creates the same path wins
+/// atomically and this upload fails instead of merging into its files.
+fn create_remote_upload_root(sftp: &Sftp, path: &Path) -> Result<(), String> {
+    let path_text = path.to_string_lossy();
+    if path_text == "/" || path_text == "." || path_text.is_empty() {
+        return Err(remote_destination_exists(path));
+    }
+    if sftp.lstat(path).is_ok() {
+        return Err(remote_destination_exists(path));
+    }
+    if let Some(parent) = path.parent() {
+        if parent != path {
+            ensure_remote_transfer_directory(sftp, parent)?;
+        }
+    }
+    if let Err(error) = sftp.mkdir(path, 0o755) {
+        if sftp.lstat(path).is_ok() {
+            return Err(remote_destination_exists(path));
+        }
+        return Err(format!("Create remote directory {}: {error}", path.display()));
+    }
+    Ok(())
+}
+
 fn upload_tree(
     sess: &SftpSession,
     local_dir: &str,
     remote_dir: &str,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    upload_tree_inner(sess, local_dir, remote_dir, false, cancel, progress)
+}
+
+/// Recursive folder upload that refuses to merge into an existing top-level
+/// remote path.
+fn upload_tree_new(
+    sess: &SftpSession,
+    local_dir: &str,
+    remote_dir: &str,
+    cancel: &AtomicBool,
+    progress: impl FnMut(u64, u64),
+) -> Result<u64, String> {
+    upload_tree_inner(sess, local_dir, remote_dir, true, cancel, progress)
+}
+
+fn upload_tree_inner(
+    sess: &SftpSession,
+    local_dir: &str,
+    remote_dir: &str,
+    exclusive_root: bool,
     cancel: &AtomicBool,
     mut progress: impl FnMut(u64, u64),
 ) -> Result<u64, String> {
     let local_dir = trim_trailing_slashes(local_dir);
     let remote_dir = trim_trailing_slashes(remote_dir);
     let sftp = sess.transfer_sftp(cancel)?;
-    if std::fs::symlink_metadata(local_dir)
+    let local_is_symlink = std::fs::symlink_metadata(local_dir)
         .map_err(|e| format!("Inspect local directory {local_dir}: {e}"))?
         .file_type()
-        .is_symlink()
-    {
-        upload_link(&sftp, Path::new(local_dir), Path::new(remote_dir), cancel)?;
+        .is_symlink();
+    if local_is_symlink {
+        if exclusive_root {
+            upload_new_link(&sftp, Path::new(local_dir), Path::new(remote_dir), cancel)?;
+        } else {
+            upload_link(&sftp, Path::new(local_dir), Path::new(remote_dir), cancel)?;
+        }
         progress(0, 0);
         return Ok(0);
     }
@@ -1410,7 +1460,11 @@ fn upload_tree(
         .filter(|(_, dir, _)| !dir)
         .map(|(_, _, size)| size)
         .sum();
-    ensure_remote_transfer_directory(&sftp, Path::new(remote_dir))?;
+    if exclusive_root {
+        create_remote_upload_root(&sftp, Path::new(remote_dir))?;
+    } else {
+        ensure_remote_transfer_directory(&sftp, Path::new(remote_dir))?;
+    }
     let mut written = 0;
     for (path, is_dir, _) in files {
         if cancel.load(Ordering::Relaxed) {
@@ -1420,13 +1474,21 @@ fn upload_tree(
         let destination = Path::new(remote_dir).join(rel);
         let destination = destination.to_str().ok_or("Invalid path")?;
         if is_dir {
-            ensure_remote_transfer_directory(&sftp, Path::new(destination))?;
+            if exclusive_root {
+                create_remote_upload_root(&sftp, Path::new(destination))?;
+            } else {
+                ensure_remote_transfer_directory(&sftp, Path::new(destination))?;
+            }
         } else if std::fs::symlink_metadata(&path)
             .map_err(|e| format!("Inspect {}: {e}", path.display()))?
             .file_type()
             .is_symlink()
         {
-            upload_link(&sftp, &path, Path::new(destination), cancel)?;
+            if exclusive_root {
+                upload_new_link(&sftp, &path, Path::new(destination), cancel)?;
+            } else {
+                upload_link(&sftp, &path, Path::new(destination), cancel)?;
+            }
         } else {
             let mut reader = std::fs::File::open(&path)
                 .map_err(|e| format!("Open local file {}: {e}", path.display()))?;
@@ -1436,6 +1498,7 @@ fn upload_tree(
                 destination,
                 cancel,
                 local_file_mode(&std::fs::metadata(&path).map_err(|e| e.to_string())?),
+                !exclusive_root,
                 |n| progress(written + n, total),
             )
             .map_err(|e| format!("Upload {} -> {destination}: {e}", path.display()))?;
@@ -1443,6 +1506,30 @@ fn upload_tree(
     }
     progress(written, total);
     Ok(written)
+}
+
+fn upload_new_link(
+    sftp: &Sftp,
+    source: &Path,
+    destination: &Path,
+    cancel: &AtomicBool,
+) -> Result<(), String> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err("Cancelled".into());
+    }
+    let target =
+        std::fs::read_link(source).map_err(|e| format!("Read link {}: {e}", source.display()))?;
+    if let Err(error) = sftp.symlink(&target, destination) {
+        if sftp.lstat(destination).is_ok() {
+            return Err(remote_destination_exists(destination));
+        }
+        return Err(format!(
+            "Create remote link {} -> {}: {error}",
+            destination.display(),
+            target.display()
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -1477,13 +1564,13 @@ mod tests {
     }
 }
 
-#[cfg(all(test, unix))]
+#[cfg(all(test, target_os = "macos"))]
 mod integration_tests {
     use super::*;
 
     fn trust_loopback_fixture(port: u16) {
         let manager = HostKeyTrustManager::default();
-        let probe = manager.probe("127.0.0.1", port).expect("probe isolated sshd");
+        let probe = manager.probe("127.0.0.1", port, &SshRoute::Direct).expect("probe isolated sshd");
         if !probe.known {
             manager
                 .confirm(probe.challenge_id.as_deref().expect("challenge id"), true)
@@ -1505,7 +1592,7 @@ mod integration_tests {
         let _ = std::fs::remove_file(&path);
         let manager = HostKeyTrustManager::default();
 
-        let first = manager.probe("127.0.0.1", port).unwrap();
+        let first = manager.probe("127.0.0.1", port, &SshRoute::Direct).unwrap();
         assert!(!first.known);
         assert_eq!(first.host, "127.0.0.1");
         assert!(first.key_type != "Unknown");
@@ -1517,19 +1604,19 @@ mod integration_tests {
         assert!(!path.exists(), "declining trust must not write known_hosts");
         let key = std::env::var("WETERM_TEST_SSH_KEY").unwrap();
         let user = std::env::var("USER").unwrap();
-        let rejected = SftpSession::connect("127.0.0.1", port, &user, None, Some(&key))
+        let rejected = SftpSession::connect("127.0.0.1", port, &user, None, Some(&key), &SshRoute::Direct)
             .err()
             .expect("untrusted host key must block authentication");
         assert!(rejected.contains("not been explicitly trusted"), "{rejected}");
         assert!(!path.exists(), "authentication path must not auto-trust");
 
-        let second = manager.probe("127.0.0.1", port).unwrap();
+        let second = manager.probe("127.0.0.1", port, &SshRoute::Direct).unwrap();
         assert!(!second.known);
         manager
             .confirm(second.challenge_id.as_deref().unwrap(), true)
             .unwrap();
         assert!(path.exists(), "only affirmative confirmation persists the key");
-        assert!(manager.probe("127.0.0.1", port).unwrap().known);
+        assert!(manager.probe("127.0.0.1", port, &SshRoute::Direct).unwrap().known);
 
         // A syntactically valid but different key blob for the same endpoint
         // must continue to fail closed, and the original record is restored.
@@ -1553,7 +1640,7 @@ mod integration_tests {
             .join("\n") + "\n";
         assert!(changed, "known_hosts record should contain a key blob");
         std::fs::write(&path, rotated).unwrap();
-        let err = manager.probe("127.0.0.1", port).unwrap_err();
+        let err = manager.probe("127.0.0.1", port, &SshRoute::Direct).unwrap_err();
         assert!(err.contains("does not match the saved key"), "{err}");
         std::fs::write(&path, saved).unwrap();
         if let Some(bytes) = original {
@@ -1623,7 +1710,7 @@ mod integration_tests {
         trust_loopback_fixture(port);
         let key = std::env::var("WETERM_TEST_SSH_KEY").unwrap();
         let user = std::env::var("USER").unwrap();
-        let session = Arc::new(SftpSession::connect("127.0.0.1", port, &user, None, Some(&key)).unwrap());
+        let session = Arc::new(SftpSession::connect("127.0.0.1", port, &user, None, Some(&key), &SshRoute::Direct).unwrap());
         let root = std::env::temp_dir().join(format!("weterm-promise-{}", super::super::file_ops::unique_suffix()));
         let remote_root = root.join("remote");
         std::fs::create_dir_all(remote_root.join("nested/empty")).unwrap();
@@ -1681,8 +1768,9 @@ mod integration_tests {
         assert!(std::env::var("WETERM_DATA_DIR").is_ok());
         trust_loopback_fixture(port);
         let user = std::env::var("USER").unwrap();
-        let first = SftpSession::connect("127.0.0.1", port, &user, None, Some(&key)).unwrap();
-        let second = SftpSession::connect("127.0.0.1", port, &user, None, Some(&key)).unwrap();
+        let (first, second) =
+            SftpSession::connect_pair("127.0.0.1", port, &user, None, Some(&key), &SshRoute::Direct)
+                .unwrap();
         let root = std::env::temp_dir().join(format!(
             "weterm-matrix-{}",
             super::super::file_ops::unique_suffix()
@@ -1736,6 +1824,23 @@ mod integration_tests {
             |_, _| {},
         )
         .unwrap();
+        // A new folder upload must not merge into an existing top-level
+        // destination or replace its files.
+        let collision_source = root.join("collision-source");
+        std::fs::create_dir_all(&collision_source).unwrap();
+        std::fs::write(collision_source.join("zero"), b"must not replace").unwrap();
+        std::fs::write(collision_source.join("must-not-appear"), b"new").unwrap();
+        let collision = upload_tree_new(
+            &first,
+            collision_source.to_str().unwrap(),
+            remote.to_str().unwrap(),
+            &no,
+            |_, _| {},
+        )
+        .unwrap_err();
+        assert!(collision.contains("already exists"), "{collision}");
+        assert_eq!(std::fs::read(remote.join("zero")).unwrap(), b"");
+        assert!(!remote.join("must-not-appear").exists());
 
         // The same recursive transfer engine must honor the exact native
         // file-promise destination (not Desktop or a remembered folder).
@@ -1851,7 +1956,7 @@ mod integration_tests {
                 "中文🚀"
             );
         }
-        // Replacing links must replace the link, never overwrite its target.
+        // Explicit upload replacement never follows links. New downloads cannot replace them.
         let source_link = src.join("node_modules/.bin/jsesc");
         let remote_link = remote.join("node_modules/.bin/jsesc");
         let local_link = local.join("node_modules/.bin/jsesc");
@@ -1859,7 +1964,7 @@ mod integration_tests {
         {
             let sf = first.sftp().unwrap();
             upload_link(&sf, &source_link, &remote_link, &token).unwrap();
-            download_link(&sf, &remote_link, &local_link, &token).unwrap();
+            assert!(download_link(&sf, &remote_link, &local_link, &token).is_err());
             let cancelled = AtomicBool::new(true);
             assert!(upload_link(&sf, &src.join("broken-link"), &remote_link, &cancelled).is_err());
             assert_eq!(
@@ -1977,6 +2082,7 @@ mod integration_tests {
                 &std::env::var("USER").unwrap(),
                 None,
                 Some(&key),
+                &SshRoute::Direct,
             )
             .unwrap(),
         );
@@ -2025,7 +2131,7 @@ mod integration_tests {
             super::super::file_ops::unique_suffix()
         ));
         std::fs::create_dir_all(&root).unwrap();
-        let sess = SftpSession::connect("127.0.0.1", port, &user, None, Some(&key)).unwrap();
+        let sess = SftpSession::connect("127.0.0.1", port, &user, None, Some(&key), &SshRoute::Direct).unwrap();
         assert_eq!(sess.execute("printf 'connected'").unwrap(), "connected");
         assert!(sess
             .execute("printf 'expected error' >&2; exit 7")
@@ -2056,21 +2162,33 @@ mod integration_tests {
         let local = root.join("download.txt");
         cancelled.store(false, Ordering::Relaxed);
         assert!(
-            download_one(&sftp, path, &local, &cancelled, |_| {
+            download_one(&sftp, path, &local, &cancelled, false, |_| {
                 cancelled.store(true, Ordering::Relaxed)
             })
             .is_err()
         );
         assert!(!local.exists(), "cancelled downloads do not publish partial files");
         assert_eq!(std::fs::read_dir(&root).unwrap().count(), 1, "staging file removed");
-        download_one(&sftp, path, &local, &no_cancel, |_| {}).unwrap();
+        download_one(&sftp, path, &local, &no_cancel, false, |_| {}).unwrap();
         assert_eq!(std::fs::read(&local).unwrap(), bytes);
         let existing = root.join("existing.txt");
         std::fs::write(&existing, b"keep me").unwrap();
-        assert!(download_one(&sftp, path, &existing, &no_cancel, |_| {})
+        assert!(download_one(&sftp, path, &existing, &no_cancel, false, |_| {})
             .unwrap_err()
             .contains("already exists"));
         assert_eq!(std::fs::read(&existing).unwrap(), b"keep me");
+        download_one(&sftp, path, &existing, &no_cancel, true, |_| {}).unwrap();
+        assert_eq!(std::fs::read(&existing).unwrap(), bytes);
+        assert!(upload_one_with_mode(
+            &sftp, &mut &b"do not replace"[..], path, &no_cancel, None, false, |_| {},
+        ).is_err());
+        assert_eq!(std::fs::read(&destination).unwrap(), bytes);
+        let raced = root.join("late-collision");
+        assert!(upload_one_with_mode(
+            &sftp, &mut &bytes[..], raced.to_str().unwrap(), &no_cancel, None, false,
+            |_| std::fs::write(&raced, b"another writer").unwrap(),
+        ).is_err());
+        assert_eq!(std::fs::read(&raced).unwrap(), b"another writer");
         let empty = root.join("tree/empty/nested");
         super::super::sftp_manager::do_create_dir(&sftp, empty.to_str().unwrap()).unwrap();
         super::super::sftp_manager::do_create_dir(&sftp, empty.to_str().unwrap()).unwrap();
@@ -2098,7 +2216,7 @@ mod integration_tests {
         super::super::sftp_manager::do_delete(&sftp, link.to_str().unwrap()).unwrap();
         assert!(destination.exists());
         let mut connection =
-            SshManager::create_connection("127.0.0.1", port, &user, None, Some(&key)).unwrap();
+            SshManager::create_connection("127.0.0.1", port, &user, None, Some(&key), &SshRoute::Direct).unwrap();
         connection.resize_pty(100, 30).unwrap();
         connection
             .shell_write("printf '\\344\\270\\255\\346\\226\\207\\360\\237\\232\\200\\n'\r")

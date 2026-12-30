@@ -1,0 +1,7 @@
+# Keep source downloads small. Historical binaries stay in the Git history.
+releases/*.dmg export-ignore
+releases/*.ipa export-ignore
+releases/*.zip export-ignore
+releases/*.exe export-ignore
+releases/*.tar.gz export-ignore
+reports export-ignore

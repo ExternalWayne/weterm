@@ -1,13 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { open } from "@tauri-apps/plugin-dialog";
 import {
-  ArrowLeftRight, ChevronRight, Eye, EyeOff, FolderOpen, KeyRound, Pencil, Plus, Power, Server, Trash2, Wifi, X,
+  ArrowLeftRight, ChevronRight, Eye, EyeOff, FolderOpen, KeyRound, Monitor, Pencil, Plus, Power, Server, Trash2, Wifi, X,
 } from "lucide-react";
 import type { SavedConnection } from "../types";
-import { normalizeHost, validateConnection } from "../logic";
-import { fileUriToPath, pathBaseName } from "../platform";
+import { connectionKey, normalizeHost, validateConnection } from "../logic";
+import { canReuseSecret } from "../savedConnections";
+import { pathBaseName } from "../platform";
 import { showToast } from "../toastStore";
+import { expectTerminalClose } from "../terminalClose";
+import { openMobileFilePicker } from "./mobileFilePicker";
+import MobileDesktopLink from "./MobileDesktopLink";
+import { formatAddress } from "./desktopLink";
 import type { ConnectFormValues, MobileSessionInfo } from "./types";
 
 export interface OpenFormRequest {
@@ -43,6 +47,7 @@ export default function MobileHome({
   const [form, setForm] = useState<ConnectFormValues>(emptyForm());
   const [portText, setPortText] = useState("22");
   const [showPassword, setShowPassword] = useState(false);
+  const [pickingKey, setPickingKey] = useState(false);
   const [busy, setBusy] = useState(false);
   const [busySavedId, setBusySavedId] = useState<string | null>(null);
   const [error, setError] = useState("");
@@ -76,9 +81,11 @@ export default function MobileHome({
   };
 
   const closeForm = () => {
-    if (busy) return;
+    if (busy || pickingKey) return;
     setFormOpen(false);
     setEditing(null);
+    setForm(emptyForm());
+    setShowPassword(false);
     setError("");
   };
 
@@ -94,31 +101,29 @@ export default function MobileHome({
   };
 
   const pickKey = async () => {
+    if (pickingKey || busy) return;
+    setPickingKey(true);
     try {
-      const result = await open({ multiple: false, title: "Choose private key" });
-      const picked = Array.isArray(result) ? result[0] : result;
-      if (typeof picked !== "string" || !picked) return;
-      // iOS pickers return file:// URLs; desktop pickers return plain paths.
-      const pickedPath = fileUriToPath(picked);
+      const picked = await openMobileFilePicker("Choose private key", false);
+      if (picked.length === 0) return;
+      const pickedPath = picked[0];
       // Pickers on iOS hand back a copy in a purgeable cache folder; import
       // the key into app storage so saved connections keep working.
-      try {
-        const stored = await invoke<string>("import_key_file", {
-          source: pickedPath,
-          name: pathBaseName(pickedPath) || "id_key",
-        });
-        update("keyPath", stored);
-      } catch (e) {
-        showToast(`Could not import key file: ${e}`);
-        update("keyPath", pickedPath);
-      }
+      const stored = await invoke<string>("import_key_file", {
+        source: pickedPath,
+        name: pathBaseName(pickedPath) || "id_key",
+      });
+      setForm(prev => ({ ...prev, keyPath: stored, password: "" }));
+      setError("");
     } catch (e) {
-      showToast(`Could not open file picker: ${e}`);
+      setError(`Could not import key file: ${e}`);
+    } finally {
+      setPickingKey(false);
     }
   };
 
   const submit = async () => {
-    if (busy) return;
+    if (busy || pickingKey) return;
     const port = Number(portText);
     const host = normalizeHost(form.host);
     const problem = validateConnection(host, form.username, port, form.authType, form.keyPath);
@@ -161,14 +166,23 @@ export default function MobileHome({
     }
   };
 
-  const keyOf = (saved: SavedConnection) => `${saved.username}@${saved.host}:${saved.port}`;
+  const keyOf = connectionKey;
+  const canKeepSecret = canReuseSecret(editing, {
+    ...form, host: normalizeHost(form.host), username: form.username.trim(),
+    port: Number(portText), keyPath: form.keyPath.trim(),
+  });
+  const switchAuth = (authType: "key" | "password") => {
+    if (form.authType === authType) return;
+    setForm(prev => ({ ...prev, authType, password: "" }));
+    setShowPassword(false);
+  };
 
   return (
     <div className="m-home">
       <header className="m-home-head">
         <div>
           <h1>Weterm</h1>
-          <p>SSH &amp; SFTP for iPhone</p>
+          <p>SSH / SFTP · 直连或通过 Mac</p>
         </div>
         <div className="m-home-actions">
           <button
@@ -179,7 +193,7 @@ export default function MobileHome({
             <ArrowLeftRight size={19} />
             {transferCount > 0 && <span className="m-home-badge">{transferCount}</span>}
           </button>
-          <button className="m-btn m-btn-primary m-btn-sm" onClick={() => openForm()}>
+          <button className="m-btn m-btn-primary m-btn-sm" disabled={!!busySavedId} onClick={() => openForm()}>
             <Plus size={16} /> New
           </button>
         </div>
@@ -194,12 +208,15 @@ export default function MobileHome({
                 <div key={session.id} className={`m-conn-row active${activeId === session.id ? " current" : ""}`}>
                   <button
                     className="m-conn-main"
+                    disabled={!!busySavedId}
                     onClick={() => onResume(session.id)}
                   >
-                    <span className="m-status-dot online" />
+                    {session.desktopId
+                      ? <Monitor size={18} className={session.disconnected ? "m-link-offline" : "m-link-online"} />
+                      : <span className={`m-status-dot${session.disconnected ? "" : " online"}`} />}
                     <span className="m-conn-text">
                       <span className="m-conn-name">{session.name}</span>
-                      <span className="m-conn-detail">{session.config.username}@{session.config.host}:{session.config.port}</span>
+                      <span className="m-conn-detail">{session.disconnected && "断开 · "}{session.config.username}@{formatAddress(session.config)}</span>
                     </span>
                     <ChevronRight size={18} className="m-chevron" />
                   </button>
@@ -216,6 +233,17 @@ export default function MobileHome({
           </section>
         )}
 
+        <MobileDesktopLink
+          disabled={!!busySavedId}
+          onLinkClosing={id => expectTerminalClose(sessions
+            .filter(session => session.desktopId === id)
+            .map(session => session.config))}
+          onConnect={(target, desktopId) => {
+            openForm();
+            setForm({ ...emptyForm(), host: target.host, port: target.port, desktopId });
+            setPortText(String(target.port));
+          }}
+        />
         <section className="m-section">
           <div className="m-section-head">
             <h2 className="m-section-title">Saved connections</h2>
@@ -275,20 +303,20 @@ export default function MobileHome({
       {formOpen && (
         <div className="m-form-screen" role="dialog" aria-modal="true" aria-label={editing ? "Edit connection" : "New connection"}>
           <header className="m-form-head">
-            <button className="m-form-cancel" onClick={closeForm} disabled={busy}>
+            <button className="m-form-cancel" onClick={closeForm} disabled={busy || pickingKey}>
               <X size={18} /> Cancel
             </button>
-            <h2>{editing ? "Edit Connection" : "New Connection"}</h2>
-            <button className="m-form-connect" onClick={() => void submit()} disabled={busy}>
+            <h2>{form.desktopId ? "通过 Mac 连接" : editing ? "Edit Connection" : "New Connection"}</h2>
+            <button className="m-form-connect" onClick={() => void submit()} disabled={busy || pickingKey}>
               {busy ? "Connecting…" : "Connect"}
             </button>
           </header>
           <div className="m-form-body">
             <div className="m-form-brand">
-              <span className="m-form-brand-icon"><Wifi size={20} /></span>
+              <span className="m-form-brand-icon">{form.desktopId ? <Monitor size={20} /> : <Wifi size={20} />}</span>
               <div>
                 <div className="m-form-brand-title">{form.host ? `${form.username || "user"}@${normalizeHost(form.host)}` : "SSH connection"}</div>
-                <div className="m-form-brand-sub">SSH &amp; SFTP · iPhone</div>
+                <div className="m-form-brand-sub">SSH &amp; SFTP · {form.desktopId ? `Mac ${form.desktopId.slice(0, 12)}` : "iPhone"}</div>
               </div>
             </div>
 
@@ -308,6 +336,7 @@ export default function MobileHome({
                 <span>Host</span>
                 <input
                   value={form.host}
+                  readOnly={!!form.desktopId}
                   placeholder="example.com or 192.168.1.10"
                   autoCapitalize="off"
                   autoCorrect="off"
@@ -320,6 +349,7 @@ export default function MobileHome({
                 <span>Port</span>
                 <input
                   value={portText}
+                  readOnly={!!form.desktopId}
                   inputMode="numeric"
                   pattern="[0-9]*"
                   onChange={e => setPortText(e.target.value.replace(/[^0-9]/g, ""))}
@@ -345,12 +375,12 @@ export default function MobileHome({
                 <button
                   type="button"
                   className={`m-seg-btn${form.authType === "password" ? " active" : ""}`}
-                  onClick={() => update("authType", "password")}
+                  onClick={() => switchAuth("password")}
                 >Password</button>
                 <button
                   type="button"
                   className={`m-seg-btn${form.authType === "key" ? " active" : ""}`}
-                  onClick={() => update("authType", "key")}
+                  onClick={() => switchAuth("key")}
                 >Private key</button>
               </div>
             </div>
@@ -368,7 +398,7 @@ export default function MobileHome({
                       spellCheck={false}
                       onChange={e => update("keyPath", e.target.value)}
                     />
-                    <button type="button" className="m-btn m-btn-ghost m-btn-sm" onClick={() => void pickKey()}>
+                    <button type="button" disabled={pickingKey || busy} className="m-btn m-btn-ghost m-btn-sm" onClick={() => void pickKey()}>
                       <FolderOpen size={16} /> Choose
                     </button>
                   </div>
@@ -411,16 +441,18 @@ export default function MobileHome({
               </label>
             )}
 
-            {editing?.hasKeychainSecret && (
+            {canKeepSecret && (
               <p className="m-field-hint">
                 Leave the {form.authType === "key" ? "passphrase" : "password"} blank to keep the saved Keychain {form.authType === "key" ? "passphrase" : "password"}.
               </p>
             )}
-            <p className="m-field-hint">Passwords are stored in the iOS Keychain. Host keys are pinned after you confirm their fingerprint.</p>
+            <p className="m-field-hint">{form.desktopId
+              ? "IP 和端口由 Mac 提供。请核对 SSH 主机指纹。本次登录的密码不会保存到直连记录中。"
+              : "Passwords are stored in the iOS Keychain. Host keys are pinned after you confirm their fingerprint."}</p>
 
             {error && <div className="m-error m-form-error">{error}</div>}
 
-            <button className="m-btn m-btn-primary m-btn-block m-btn-lg" onClick={() => void submit()} disabled={busy}>
+            <button className="m-btn m-btn-primary m-btn-block m-btn-lg" onClick={() => void submit()} disabled={busy || pickingKey}>
               {busy ? <><span className="m-inline-spinner" /> Connecting…</> : <><Wifi size={18} /> Connect</>}
             </button>
           </div>

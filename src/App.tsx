@@ -11,6 +11,7 @@ import FileBrowser from "./components/FileBrowser";
 import PathBar from "./components/PathBar";
 import FileItemIcon from "./components/FileItemIcon";
 import SshTerminal from "./components/SshTerminal";
+import { expectTerminalClose } from "./terminalClose";
 import type { SshTerminalHandle } from "./components/SshTerminal";
 import FileEditor from "./components/FileEditor";
 import BottomBar from "./components/BottomBar";
@@ -27,7 +28,8 @@ import ToastHost from "./components/ToastHost";
 import { progressStore, type ProgressData } from "./progressStore";
 import { showToast } from "./toastStore";
 import { Modal, useLast } from "./ui/spring";
-import { connectionKey, uniqueFileName, shellQuote, parseTheme, COLOR_KEYS, normalizeHost, validateLocalFileName } from "./logic";
+import { createConnectionStore } from "./savedConnections";
+import { createId, uniqueFileName, shellQuote, parseTheme, COLOR_KEYS, normalizeHost, validateLocalFileName } from "./logic";
 import {
   defaultMonoFontStack, isMacLike, joinLocalPath, localParentPath,
   pathBaseName, fileUriToPath, splitLocalPath,
@@ -84,14 +86,16 @@ export default function App() {
   const [sessions, setSessions] = useState<Map<string, SessionConfig>>(new Map());
   const [activeId, setActiveId] = useState<string | null>(null);
   const [history, setHistory] = useState<SavedConnection[]>([]);
+  const connectionStore = useMemo(() => createConnectionStore(invoke, setHistory, showToast), []);
   const [editor, setEditor] = useState<{ sessionId: string; path: string; name: string } | null>(null);
   const editorDirtyRef = useRef(false);
   const setEditorDirty = useCallback((dirty: boolean) => { editorDirtyRef.current = dirty; }, []);
   const openEditor = useCallback(async (sessionId: string, path: string) => {
+    if (editor?.sessionId === sessionId && editor.path === path) return;
     if (editorDirtyRef.current && !await ask("Discard unsaved changes before opening another file?", { title: "Unsaved changes", kind: "warning" })) return;
     editorDirtyRef.current = false;
     setEditor({ sessionId, path, name: pathBaseName(path) || path });
-  }, []);
+  }, [editor]);
   const [transfers, setTransfers] = useState<TransferItem[]>([]);
   const [dragOver, setDragOver] = useState<"top" | "bottom" | null>(null);
   const [dragGhost, setDragGhost] = useState<{ x: number; y: number; label: string; count: number; isDirectory: boolean; isLink: boolean; overFolder?: boolean } | null>(null);
@@ -264,7 +268,7 @@ export default function App() {
   const lastPickerPanel = useLast(pickerPanel);
 
   // Pending cross-server transfers: dl_tid -> { upload info }
-  const crossRef = useRef<Record<string, { targetSessionId: string; tmpPath: string; remoteDest: string; name: string; crossName: string; crossDir: "to-top" | "to-bottom"; isDir?: boolean }>>({});
+  const crossRef = useRef<Record<string, { targetSessionId: string; tmpPath: string; remoteDest: string; name: string; crossName: string; crossDir: "to-top" | "to-bottom"; isDir?: boolean; overwrite?: boolean }>>({});
 
   // Track upload transfer IDs -> temp file paths for cleanup on completion
   const uploadTempRef = useRef<Record<string, string>>({});
@@ -273,7 +277,7 @@ export default function App() {
   const tpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // ── File conflict dialog ──
-  interface ConflictState { fileName: string; copyName: string; onReplace: () => void; onRename: () => void; onCancel: () => void; }
+  interface ConflictState { fileName: string; copyName: string; onReplace?: () => void; onRename: () => void; onCancel: () => void; }
   const [conflict, setConflict] = useState<ConflictState | null>(null);
   const lastConflict = useLast(conflict);
   const conflictQueue = useRef<Promise<unknown>>(Promise.resolve());
@@ -313,7 +317,7 @@ export default function App() {
 
   // Load initial data
   useEffect(() => {
-    invoke<SavedConnection[]>("load_connections").then(h => { historyRef.current = h; setHistory(h); }).catch(e => showToast(`Cannot load saved connections: ${e}`));
+    connectionStore.load().catch(e => showToast(`Cannot load saved connections: ${e}`));
     invoke<AppSettings>("load_settings").then(s => setSettings({ ...DEFAULT_SETTINGS, ...s })).catch(() => {});
     invoke<CustomCommand[]>("load_custom_commands").then(cmds => {
       customCommandsRef.current = cmds; setCustomCommands(cmds);
@@ -321,7 +325,7 @@ export default function App() {
     // Local panel start folder: backend picks the platform-appropriate
     // Desktop folder (known-folder API on Windows, ~/Desktop on macOS).
     invoke<string>("get_default_local_dir").then(setBottomLocalPath).catch(() => setBottomLocalPath(isMacLike() ? "~/Desktop" : null));
-  }, []);
+  }, [connectionStore]);
 
   // CSS variable keys that custom theme can override (must match SettingsModal COLOR_VARS)
   const CUSTOM_COLOR_KEYS = COLOR_KEYS;
@@ -460,7 +464,7 @@ export default function App() {
         delete tpBufferRef.current[completedId];
         progressStore.remove(completedId);
 
-        const tid2 = crypto.randomUUID();
+        const tid2 = createId();
         const targetSid = pending.targetSessionId;
         const tmpPath = pending.tmpPath;
         const remoteDest = pending.remoteDest;
@@ -494,7 +498,7 @@ export default function App() {
                 invoke("local_delete", { path: tmpPath }).catch(() => {});
               });
           } else {
-            invoke("sftp_upload", { id: targetSid, localPath: tmpPath, remotePath: remoteDest, transferId: tid2 })
+            invoke("sftp_upload", { id: targetSid, localPath: tmpPath, remotePath: remoteDest, transferId: tid2, overwrite: pending.overwrite })
               .catch(error => {
                 showToast(`Transfer failed: ${error}`);
                 delete uploadTempRef.current[tid2];
@@ -613,19 +617,6 @@ export default function App() {
   }, [activeSession]);
 
   // Use refs for stable callbacks — prevents cascading re-renders
-  const historyRef = useRef(history);
-  const connectionsQueue = useRef<Promise<unknown>>(Promise.resolve());
-  const updateSavedConnections = useCallback((update: (current: SavedConnection[]) => SavedConnection[]) => {
-    const pending = connectionsQueue.current.catch(() => {}).then(async () => {
-      const next = update(historyRef.current);
-      await invoke("save_connections", { list: next });
-      historyRef.current = next;
-      setHistory(next);
-    });
-    connectionsQueue.current = pending;
-    return pending;
-  }, []);
-
   const activeIdRef = useRef(activeId);
   activeIdRef.current = activeId;
 
@@ -741,7 +732,7 @@ export default function App() {
   // ── Activity log callbacks ──
   const addActivityEntry = useCallback((type: ActivityEntry["type"], detail: string) => {
     const max = settingsRef.current.maxSavedEntries;
-    const entry: ActivityEntry = { id: crypto.randomUUID(), type, timestamp: Date.now(), detail };
+    const entry: ActivityEntry = { id: createId(), type, timestamp: Date.now(), detail };
     setSessionStates(prev => {
       if (!activeId) return prev;
       const cur = prev[activeId]?.activity ?? [];
@@ -751,7 +742,7 @@ export default function App() {
 
   const addActivityFor = useCallback((sessionId: string, type: ActivityEntry["type"], detail: string) => {
     const max = settingsRef.current.maxSavedEntries;
-    const entry: ActivityEntry = { id: crypto.randomUUID(), type, timestamp: Date.now(), detail };
+    const entry: ActivityEntry = { id: createId(), type, timestamp: Date.now(), detail };
     setSessionStates(prev => {
       const cur = prev[sessionId]?.activity ?? [];
       return { ...prev, [sessionId]: { ...prev[sessionId], activity: [entry, ...cur].slice(0, max) } };
@@ -772,7 +763,7 @@ export default function App() {
   }, []);
 
   const handleAddCustomCommand = useCallback((name: string, command: string) => {
-    persistCustomCommands([...customCommandsRef.current, { id: crypto.randomUUID(), name, command }]);
+    persistCustomCommands([...customCommandsRef.current, { id: createId(), name, command }]);
   }, [persistCustomCommands]);
 
   const handleDeleteCustomCommand = useCallback((id: string) => {
@@ -811,7 +802,7 @@ export default function App() {
     resolve?.(accepted);
   }, []);
 
-  const handleConnect = useCallback(async (config: SessionConfig, setActive = true) => {
+  const handleConnect = useCallback(async (config: SessionConfig, setActive = true, saved?: SavedConnection, remember = true) => {
     const normalizedHost = normalizeHost(config.host);
     if (normalizedHost !== config.host) config = { ...config, host: normalizedHost };
 
@@ -821,7 +812,10 @@ export default function App() {
     const hostKeyCheck = await invoke<HostKeyProbe>("ssh_probe_host_key", { host: config.host, port: config.port });
     if (!hostKeyCheck.known) {
       if (!hostKeyCheck.challengeId) throw new Error("Host-key confirmation is missing its challenge token");
-      if (hostKeyDecisionRef.current) throw new Error("Another host-key confirmation is already open");
+      if (hostKeyDecisionRef.current) {
+        await invoke("ssh_confirm_host_key", { challengeId: hostKeyCheck.challengeId, accept: false });
+        throw new Error("Another host-key confirmation is already open");
+      }
       const accepted = await new Promise<boolean>(resolve => {
         hostKeyDecisionRef.current = resolve;
         setHostKeyPrompt(hostKeyCheck);
@@ -883,66 +877,18 @@ export default function App() {
       }
     } catch { /* no history yet */ }
 
-    // Save password to the OS credential store (Keychain / Credential Manager)
-    let hasKeychainSecret = false;
-    if (config.authType !== "agent" && config.password) {
-      try { await invoke("keychain_save", { username: config.username, host: config.host, port: config.port, password: config.password }); hasKeychainSecret = true; }
-      catch (e) { showToast(`Connected, but password could not be saved: ${e}`); }
-    }
-
-    await updateSavedConnections(cur => {
-    const existing = cur.find(h => connectionKey(h) === connectionKey(config));
-    const saved: SavedConnection = {
-      name: config.name, host: config.host, port: config.port,
-      username: config.username, authType: config.authType,
-      keyPath: config.authType === "key" ? config.keyPath : undefined,
-      hasKeychainSecret,
-      group: config.group?.trim() || existing?.group,
-      favorite: config.favorite ?? existing?.favorite,
-      order: existing?.order,
-      lastUsed: Date.now(),
-    };
-    const newHistory = [saved, ...cur.filter(h => connectionKey(h) !== connectionKey(config))];
-    return newHistory;
-    }).catch(e => showToast(`Cannot save connections: ${e}`));
-
+    if (remember) await connectionStore.remember(config, saved, !!saved?.hasKeychainSecret)
+      .catch(e => showToast(`Connected, but could not save the connection: ${e}`));
     return homePath;
-  }, [updateSavedConnections]);
+  }, [connectionStore]);
 
-  // Update a saved connection (edit nickname, password, host, etc.)
-  const handleUpdateConnection = useCallback(async (old: SavedConnection, updated: SavedConnection, newPassword?: string) => {
-    if (connectionKey(old) !== connectionKey(updated) && historyRef.current.some(h => connectionKey(h) === connectionKey(updated))) throw new Error("This connection already exists");
-    const authChanged = old.authType !== updated.authType;
-    let password = newPassword;
-    if (!password && updated.authType !== "agent" && old.hasKeychainSecret && connectionKey(old) !== connectionKey(updated) && !authChanged) {
-      password = await invoke<string>("keychain_get", { username: old.username, host: old.host, port: old.port });
-    }
-    if (password) await invoke("keychain_save", { username: updated.username, host: updated.host, port: updated.port, password });
-    const keepOldSecret = !authChanged && old.authType !== "agent" && !!old.hasKeychainSecret;
-    const saved = { ...updated, hasKeychainSecret: updated.authType !== "agent" && (!!password || keepOldSecret) };
-    await updateSavedConnections(current => {
-      if (connectionKey(old) !== connectionKey(updated) && current.some(h => connectionKey(h) === connectionKey(updated))) throw new Error("This connection already exists");
-      return current.map(h => connectionKey(h) === connectionKey(old) ? saved : h);
-    });
-    if (old.hasKeychainSecret && (connectionKey(old) !== connectionKey(updated) || updated.authType === "agent" || (authChanged && !password))) {
-      invoke("keychain_delete", { username: old.username, host: old.host, port: old.port }).catch(e => showToast(String(e)));
-    }
-  }, [updateSavedConnections]);
+  const handleDeleteConnection = useCallback((saved: SavedConnection) => {
+    connectionStore.remove(saved).catch(e => showToast(`Cannot remove connection: ${e}`));
+  }, [connectionStore]);
 
-  // Delete a saved connection
-  const handleDeleteConnection = useCallback(async (saved: SavedConnection) => {
-    try {
-      await updateSavedConnections(current => current.filter(h => connectionKey(h) !== connectionKey(saved)));
-      if (saved.hasKeychainSecret) await invoke("keychain_delete", { username: saved.username, host: saved.host, port: saved.port });
-    } catch (e) { showToast(`Cannot remove connection: ${e}`); }
-  }, [updateSavedConnections]);
-
-  // Persist drag-reordered session list from the picker
   const handleReorderHistory = useCallback((ordered: SavedConnection[]) => {
-    const order = new Map(ordered.map(s => [connectionKey(s), s.order]));
-    updateSavedConnections(current => current.map(s => order.has(connectionKey(s)) ? { ...s, order: order.get(connectionKey(s)) } : s))
-      .catch(e => showToast(`Cannot save session order: ${e}`));
-  }, [updateSavedConnections]);
+    connectionStore.reorder(ordered).catch(e => showToast(`Cannot save session order: ${e}`));
+  }, [connectionStore]);
 
   const stopRecording = useCallback(async () => {
     const rec = recordingRef.current;
@@ -981,6 +927,8 @@ export default function App() {
     if (ss?.hostKey) {
       saveActivityToHost(ss.activity, ss.hostKey);
     }
+    const session = sessions.get(id);
+    if (session) expectTerminalClose([session]);
     try { await invoke("ssh_disconnect", { id }); } catch (_) {}
     setSessions(prev => { const n = new Map(prev); n.delete(id); return n; });
     setSessionStates(prev => { const n = { ...prev }; delete n[id]; return n; });
@@ -992,7 +940,7 @@ export default function App() {
     // If bottom panel was connected to this session, revert to local
     setBottomConn(prev => prev.type === "remote" && prev.sessionId === id ? { type: "local" } : prev);
     if (editor?.sessionId === id) { editorDirtyRef.current = false; setEditor(null); }
-  }, [activeId, saveActivityToHost, visibleSessions, editor, stopRecording]);
+  }, [activeId, saveActivityToHost, visibleSessions, editor, stopRecording, sessions]);
 
   const transfersRef = useRef(transfers); transfersRef.current = transfers;
   useEffect(() => {
@@ -1008,14 +956,14 @@ export default function App() {
         if (!await stopRecording()) return;
         await settingsQueue.current;
         await commandsQueue.current;
-        await connectionsQueue.current;
+        await connectionStore.flush();
         await Promise.allSettled(transfersRef.current.filter(t => t.status === "waiting" || t.status === "transferring").map(t => invoke("cancel_transfer", { transferId: t.id })));
         await getCurrentWindow().destroy();
       } catch (e) { showToast(`Cannot close window: ${e}`); }
       finally { closing = false; }
     });
     return () => { disposed = true; registration.then(unlisten => unlisten()).catch(() => {}); };
-  }, [stopRecording]);
+  }, [stopRecording, connectionStore]);
 
   // Keep terminalRef pointing at the active session's terminal in split mode
   useEffect(() => {
@@ -1080,12 +1028,12 @@ export default function App() {
   }, [visibleSessions, activeId, handleDisconnect]);
 
   // ── Connection picker callbacks ──
-  const handlePickerConnect = useCallback(async (config: SessionConfig) => {
+  const handlePickerConnect = useCallback(async (config: SessionConfig, saved?: SavedConnection) => {
     if (pickerPanel !== "bottom") {
-      await handleConnect(config, true);
+      await handleConnect(config, true, saved);
     } else {
       // Bottom panel: connect without making it the active tab
-      await handleConnect(config, false);
+      await handleConnect(config, false, saved);
       setBottomConn({ type: "remote", sessionId: config.id });
     }
   }, [pickerPanel, handleConnect]);
@@ -1093,7 +1041,7 @@ export default function App() {
   const handlePickerReconnect = useCallback(async (saved: SavedConnection) => {
     prefillTarget.current = pickerPanel === "bottom" ? "bottom" : "top";
     const config: SessionConfig = {
-      id: crypto.randomUUID(), name: saved.name, host: saved.host, port: saved.port,
+      id: createId(), name: saved.name, host: saved.host, port: saved.port,
       username: saved.username, authType: saved.authType as SessionConfig["authType"], keyPath: saved.keyPath, group: saved.group,
     };
     try {
@@ -1105,7 +1053,7 @@ export default function App() {
         }
       }
       if (saved.authType === "password" && !config.password) throw new Error("Enter the connection password");
-      await handlePickerConnect(config);
+      await handlePickerConnect(config, saved);
     } catch (e) {
       showToast(String(e)); setPrefillConn({ ...saved });
     }
@@ -1136,9 +1084,9 @@ export default function App() {
     if (!session) return;
     if (editor?.sessionId === id && editorDirtyRef.current && !await ask("Discard unsaved changes and reconnect?", { title: "Unsaved changes", kind: "warning" })) return;
     const targetPath = sessionStates[id]?.remotePath ?? "/";
-    const newId = crypto.randomUUID();
+    const newId = createId();
     try {
-      await handleConnect({ ...session, id: newId });
+      await handleConnect({ ...session, id: newId }, true, undefined, false);
       if (editor?.sessionId === id) { editorDirtyRef.current = false; setEditor(null); }
       await handleDisconnect(id);
       setActiveId(newId);
@@ -1153,11 +1101,11 @@ export default function App() {
     const targetPath = sessionStates[id]?.remotePath ?? "/";
     const config: SessionConfig = {
       ...session,
-      id: crypto.randomUUID(),
+      id: createId(),
       name: `${session.username}@${session.host}:${session.port}`,
     };
     try {
-      await handleConnect(config);
+      await handleConnect(config, true, undefined, false);
       // Override remote path after connect sets it to home
       setSessionStates(prev => {
         const s = prev[config.id];
@@ -1217,26 +1165,27 @@ export default function App() {
   }, [bottomConn]);
 
   // Returns the resolved filename (same or with " (copy)"), or null if cancelled
+  // A name and permission to overwrite are separate decisions. Queued
+  // transfers and "Keep Both" must never replace a late-arriving file.
   const resolveConflict = useCallback(async (
-    isRemote: boolean, sessionId: string | null,
-    parentDir: string, fileName: string,
-  ): Promise<string | null> => {
-    let existingNames: Set<string>;
+    isRemote: boolean, sessionId: string | null, parentDir: string, file: FileEntry,
+  ): Promise<{ name: string; overwrite: boolean } | null> => {
+    let files: FileEntry[];
     try {
-      const files = isRemote && sessionId
+      files = isRemote && sessionId
         ? await invoke<FileEntry[]>("sftp_list_files", { id: sessionId, path: parentDir })
         : await invoke<FileEntry[]>("local_list_files", { path: parentDir });
-      existingNames = new Set(files.map(f => f.name));
-      if (!files.some(f => f.name === fileName)) return fileName; // no conflict
     } catch (e) { showToast(`Cannot check destination: ${e}`); return null; }
-
-    // Conflict exists — show modal and wait for user choice
-    const result = conflictQueue.current.catch(() => {}).then(() => new Promise<string | null>((resolve) => {
-      const copyName = uniqueFileName(fileName, existingNames);
+    const fileName = file.name;
+    const existing = files.find(f => f.name === fileName);
+    if (!existing) return { name: fileName, overwrite: false };
+    const canReplace = [file, existing].every(f => !f.is_dir && !f.permissions.startsWith("l"));
+    const result = conflictQueue.current.catch(() => {}).then(() => new Promise<{ name: string; overwrite: boolean } | null>((resolve) => {
+      const copyName = uniqueFileName(fileName, new Set(files.map(f => f.name)));
       setConflict({
         fileName, copyName,
-        onReplace: () => { setConflict(null); resolve(fileName); },
-        onRename: () => { setConflict(null); resolve(copyName); },
+        onReplace: canReplace ? () => { setConflict(null); resolve({ name: fileName, overwrite: true }); } : undefined,
+        onRename: () => { setConflict(null); resolve({ name: copyName, overwrite: false }); },
         onCancel: () => { setConflict(null); resolve(null); },
       });
     }));
@@ -1247,9 +1196,10 @@ export default function App() {
   // ── Context menu handlers (fire-and-forget transfers) ──
   const handleContextUpload = useCallback(async (file: FileEntry) => {
     if (!activeId) return;
-    const resolvedName = await resolveConflict(true, activeId, remotePath, file.name);
-    if (resolvedName === null) return;
-    const tid = crypto.randomUUID();
+    const choice = await resolveConflict(true, activeId, remotePath, file);
+    if (!choice) return;
+    const { name: resolvedName, overwrite } = choice;
+    const tid = createId();
     const dst = remotePath + "/" + resolvedName;
     addTransfer({ id: tid, name: `${file.path} → ${dst}`, direction: "upload", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: file.path, dstPath: dst });
     logActivity("upload", `${file.path} → ${dst}`);
@@ -1259,7 +1209,7 @@ export default function App() {
         .then(() => setRefreshKey(k => k + 1))
         .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     } else {
-      invoke("sftp_upload", { id: activeId, localPath: file.path, remotePath: dst, transferId: tid })
+      invoke("sftp_upload", { id: activeId, localPath: file.path, remotePath: dst, transferId: tid, overwrite })
         .then(() => setRefreshKey(k => k + 1))
         .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     }
@@ -1267,9 +1217,10 @@ export default function App() {
 
   const handleContextDownload = useCallback(async (file: FileEntry) => {
     if (!activeId) return;
-    const resolvedName = localDir ? await resolveConflict(false, null, localDir, file.name) : null;
-    if (resolvedName === null) return;
-    const tid = crypto.randomUUID();
+    const choice = localDir ? await resolveConflict(false, null, localDir, file) : null;
+    if (!choice) return;
+    const { name: resolvedName, overwrite } = choice;
+    const tid = createId();
     const dst = joinLocalPath(localDir, resolvedName);
     addTransfer({ id: tid, name: `${file.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: file.path, dstPath: dst });
     logActivity("download", `${file.path} → ${dst}`);
@@ -1279,7 +1230,7 @@ export default function App() {
         .then(() => setRefreshKey(k => k + 1))
         .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     } else {
-      invoke("sftp_download", { id: activeId, remotePath: file.path, localPath: dst, transferId: tid })
+      invoke("sftp_download", { id: activeId, remotePath: file.path, localPath: dst, transferId: tid, overwrite })
         .then(() => setRefreshKey(k => k + 1))
         .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     }
@@ -1288,9 +1239,10 @@ export default function App() {
   // ── Bottom remote panel handlers (mirrors top panel, uses bottomConn.sessionId) ──
   const handleBottomContextDownload = useCallback(async (file: FileEntry) => {
     if (bottomConn.type !== "remote") return;
-    const resolvedName = localDir ? await resolveConflict(false, null, localDir, file.name) : null;
-    if (resolvedName === null) return;
-    const tid = crypto.randomUUID();
+    const choice = localDir ? await resolveConflict(false, null, localDir, file) : null;
+    if (!choice) return;
+    const { name: resolvedName, overwrite } = choice;
+    const tid = createId();
     const dst = joinLocalPath(localDir, resolvedName);
     addTransfer({ id: tid, name: `${file.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: file.path, dstPath: dst, sessionId: bottomConn.sessionId });
     logActivity("download", `${file.path} → ${dst}`);
@@ -1300,7 +1252,7 @@ export default function App() {
         .then(() => setRefreshKey(k => k + 1))
         .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     } else {
-      invoke("sftp_download", { id: bottomConn.sessionId, remotePath: file.path, localPath: dst, transferId: tid })
+      invoke("sftp_download", { id: bottomConn.sessionId, remotePath: file.path, localPath: dst, transferId: tid, overwrite })
         .then(() => setRefreshKey(k => k + 1))
         .catch(error => setTransfers(prev => prev.map(t => t.id === tid ? { ...t, status: /cancelled/i.test(String(error)) ? "cancelled" : "error", error: String(error) } : t)));
     }
@@ -1315,7 +1267,7 @@ export default function App() {
     const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
     const pending: { tid: string; file: FileEntry; dst: string }[] = [];
     for (const f of items) {
-      const tid = crypto.randomUUID();
+      const tid = createId();
       const dst = joinLocalPath(localDir, getSafeName(f.name, f.is_dir));
       addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst, sessionId: bottomConn.sessionId });
       logActivity("download", `${f.path} → ${dst}`);
@@ -1503,7 +1455,7 @@ export default function App() {
     const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
     const pending: { tid: string; file: FileEntry; dst: string }[] = [];
     for (const f of items) {
-      const tid = crypto.randomUUID();
+      const tid = createId();
       const dst = joinLocalPath(localDir, getSafeName(f.name, f.is_dir));
       addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst });
       logActivity("download", `${f.path} → ${dst}`);
@@ -1546,7 +1498,7 @@ export default function App() {
         remotePath: file.path,
         name: file.name,
         isDir: file.is_dir && !file.permissions.startsWith("l"),
-        transferId: crypto.randomUUID(),
+        transferId: createId(),
       }));
       try {
         await invoke("start_windows_drag_out", { sessionId, files: requests });
@@ -1561,7 +1513,7 @@ export default function App() {
       remotePath: file.path,
       name: file.name,
       isDir: file.is_dir && !file.permissions.startsWith("l"),
-      transferId: crypto.randomUUID(),
+      transferId: createId(),
     }));
     try {
       await invoke("start_native_file_promise_drag", { sessionId, files: requests });
@@ -1580,7 +1532,7 @@ export default function App() {
     const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
     const pending: { tid: string; file: FileEntry; dst: string }[] = [];
     for (const f of items) {
-      const tid = crypto.randomUUID();
+      const tid = createId();
       const dst = targetDir + "/" + getSafeName(f.name, f.is_dir);
       addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "upload", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst });
       logActivity("upload", `${f.path} → ${dst}`);
@@ -1605,23 +1557,23 @@ export default function App() {
   // The transfer-complete listener handles the upload leg via crossRef
   const doCrossServerTransfer = useCallback(async (
     srcSessionId: string,
-    srcPath: string,
-    srcName: string,
-    isDir: boolean,
+    file: FileEntry,
     targetSessionId: string,
     targetRemotePath: string,
     targetName: string,
     crossDir: "to-top" | "to-bottom",
   ) => {
+    const { path: srcPath, is_dir: isDir } = file;
+    const choice = await resolveConflict(true, targetSessionId, targetRemotePath, file);
+    if (!choice) return;
+    const { name: resolvedName, overwrite } = choice;
     const h = await invoke<string>("get_home_dir").catch(() => null);
-    const tmpDir = joinLocalPath(h ?? (isMacLike() ? "/tmp" : "C:\\Windows\\Temp"), ".weterm", "cache", "transfer-" + crypto.randomUUID());
+    const tmpDir = joinLocalPath(h ?? (isMacLike() ? "/tmp" : "C:\\Windows\\Temp"), ".weterm", "cache", "transfer-" + createId());
     try { await invoke("local_create_dir", { path: tmpDir }); } catch {}
-    const resolvedName = await resolveConflict(true, targetSessionId, targetRemotePath, srcName);
-    if (resolvedName === null) return;
     const tmpPath = joinLocalPath(tmpDir, resolvedName);
     const remoteDest = targetRemotePath + "/" + resolvedName;
     const crossName = `${srcPath} → ${remoteDest} (via ${targetName})`;
-    const tid = crypto.randomUUID();
+    const tid = createId();
     addTransfer({
       id: tid, name: crossName, direction: "download",
       written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
@@ -1631,7 +1583,7 @@ export default function App() {
     // Show as waiting briefly, then start
     await new Promise(r => setTimeout(r, 0));
     crossRef.current[tid] = {
-      targetSessionId, tmpPath, remoteDest, name: resolvedName, crossName, crossDir, isDir,
+      targetSessionId, tmpPath, remoteDest, name: resolvedName, crossName, crossDir, isDir, overwrite,
     };
     if (isDir) {
       invoke("sftp_download_dir", { id: srcSessionId, remotePath: srcPath, localPath: tmpPath, transferId: tid })
@@ -1654,7 +1606,7 @@ export default function App() {
   const handleTopCrossTransfer = useCallback(async (file: FileEntry) => {
     if (!activeId || bottomConn.type !== "remote") return;
     const targetName = sessions.get(bottomConn.sessionId)?.host || bottomConn.sessionId;
-    await doCrossServerTransfer(activeId, file.path, file.name, file.is_dir,
+    await doCrossServerTransfer(activeId, file,
       bottomConn.sessionId, bottomRemotePath, targetName, "to-bottom");
   }, [activeId, bottomConn, bottomRemotePath, sessions, doCrossServerTransfer]);
 
@@ -1662,7 +1614,7 @@ export default function App() {
   const handleBottomCrossTransfer = useCallback(async (file: FileEntry) => {
     if (!activeId || bottomConn.type !== "remote") return;
     const targetName = sessions.get(activeId)?.host || activeId;
-    await doCrossServerTransfer(bottomConn.sessionId, file.path, file.name, file.is_dir,
+    await doCrossServerTransfer(bottomConn.sessionId, file,
       activeId, remotePath, targetName, "to-top");
   }, [activeId, bottomConn, remotePath, sessions, doCrossServerTransfer]);
 
@@ -1679,7 +1631,7 @@ export default function App() {
     const pending: { file: FileEntry; tid: string; safeName: string }[] = [];
     for (const f of items) {
       const safeName = getSafeName(f.name, f.is_dir);
-      const tid = crypto.randomUUID();
+      const tid = createId();
       addTransfer({
         id: tid, name: `${f.path} → ${targetPath}/${safeName} (via ${targetName})`,
         direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
@@ -1689,7 +1641,7 @@ export default function App() {
       pending.push({ file: f, tid, safeName });
     }
     const h = await invoke<string>("get_home_dir").catch(() => null);
-    const tmpDir = joinLocalPath(h ?? (isMacLike() ? "/tmp" : "C:\\Windows\\Temp"), ".weterm", "cache", "transfer-" + crypto.randomUUID());
+    const tmpDir = joinLocalPath(h ?? (isMacLike() ? "/tmp" : "C:\\Windows\\Temp"), ".weterm", "cache", "transfer-" + createId());
     try { await invoke("local_create_dir", { path: tmpDir }); } catch {}
     for (const p of pending) {
       await new Promise(r => setTimeout(r, 0));
@@ -1731,7 +1683,7 @@ export default function App() {
     const pending: { file: FileEntry; tid: string; safeName: string }[] = [];
     for (const f of items) {
       const safeName = getSafeName(f.name, f.is_dir);
-      const tid = crypto.randomUUID();
+      const tid = createId();
       addTransfer({
         id: tid, name: `${f.path} → ${targetPath}/${safeName} (via ${targetName})`,
         direction: "download", written: 0, total: 0, speed: 0, eta: 0, status: "waiting",
@@ -1741,7 +1693,7 @@ export default function App() {
       pending.push({ file: f, tid, safeName });
     }
     const h = await invoke<string>("get_home_dir").catch(() => null);
-    const tmpDir = joinLocalPath(h ?? (isMacLike() ? "/tmp" : "C:\\Windows\\Temp"), ".weterm", "cache", "transfer-" + crypto.randomUUID());
+    const tmpDir = joinLocalPath(h ?? (isMacLike() ? "/tmp" : "C:\\Windows\\Temp"), ".weterm", "cache", "transfer-" + createId());
     try { await invoke("local_create_dir", { path: tmpDir }); } catch {}
     for (const p of pending) {
       await new Promise(r => setTimeout(r, 0));
@@ -1833,7 +1785,7 @@ export default function App() {
     if (!existingNames) return;
       const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
       for (const f of items) {
-        const tid = crypto.randomUUID();
+        const tid = createId();
         const dst = remotePath + "/" + getSafeName(f.name, f.is_dir);
         addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "upload", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst });
         logActivity("upload", `${f.path} → ${dst}`);
@@ -1856,7 +1808,7 @@ export default function App() {
     if (!existingNames) return;
       const getSafeName = (name: string, isDir = false) => uniqueFileName(name, existingNames, isDir);
       for (const f of items) {
-        const tid = crypto.randomUUID();
+        const tid = createId();
         const dst = bottomRemotePath + "/" + getSafeName(f.name, f.is_dir);
         addTransfer({ id: tid, name: `${f.path} → ${dst}`, direction: "upload", written: 0, total: 0, speed: 0, eta: 0, status: "waiting", srcPath: f.path, dstPath: dst, sessionId: bottomConn.sessionId });
         logActivity("upload", `${f.path} → ${dst}`);
@@ -1910,12 +1862,14 @@ export default function App() {
           } else {
             toDownload.push(f);
           }
-        } else if (src && bottomConn.type === "remote" && src === bottomConn.sessionId) {
-          toDownload.push(f);
         }
       }
     }
 
+    if (!toUpload.length && !toDownload.length && !crossTB.length && !crossBT.length) {
+      (window as any).__weterm_pending_download = null;
+      return;
+    }
     if (toUpload.length > 0) await handleBatchUpload(toUpload, targetPanel === "top" ? topDest : bottomDest);
     if (toDownload.length > 0) await handleBatchDownload(toDownload, bottomDest);
     if (crossTB.length > 0) await handleTopCrossTransferBatch(crossTB, bottomDest);
@@ -2300,7 +2254,7 @@ export default function App() {
               onDrop={e => handleDrop("top", e)}
             >
               {activeSession ? (
-                <FileBrowser type="remote" sessionId={activeSession.id} currentPath={remotePath} refreshKey={refreshKey} onNavigate={handleNavigate} onOpenFile={openEditor} onDownload={handleContextDownload} onDelete={(f) => handleContextDelete(f, "remote")} onCopy={handleRemoteCopy} onPaste={handleRemotePaste} clipboardFile={remoteClipboard} onBatchDownload={handleBatchDownload} onBatchDelete={(files) => handleBatchDeleteRemote(files, activeSession.id)} crossTargetName={bottomConn.type === "remote" ? (() => { const s = sessions.get(bottomConn.sessionId); return s ? `${s.username}@${s.host}` : ""; })() : undefined} onTransferToRemote={handleTopCrossTransfer} onBatchTransferToRemote={handleTopCrossTransferBatch} onRename={(f) => handleRemoteRename(f)} onNewFolder={handleRemoteNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} fileColumnWidths={settings.fileColumnWidths} onColumnWidthsChange={handleColumnWidthsChange} />
+                <FileBrowser key={activeSession.id} type="remote" sessionId={activeSession.id} currentPath={remotePath} refreshKey={refreshKey} onNavigate={handleNavigate} onOpenFile={openEditor} onDownload={handleContextDownload} onDelete={(f) => handleContextDelete(f, "remote")} onCopy={handleRemoteCopy} onPaste={handleRemotePaste} clipboardFile={remoteClipboard} onBatchDownload={handleBatchDownload} onBatchDelete={(files) => handleBatchDeleteRemote(files, activeSession.id)} crossTargetName={bottomConn.type === "remote" ? (() => { const s = sessions.get(bottomConn.sessionId); return s ? `${s.username}@${s.host}` : ""; })() : undefined} onTransferToRemote={handleTopCrossTransfer} onBatchTransferToRemote={handleTopCrossTransferBatch} onRename={(f) => handleRemoteRename(f)} onNewFolder={handleRemoteNewFolder} showFileMeta={settings.showFileMeta} showFilePermissions={settings.showFilePermissions} showFileOwner={settings.showFileOwner} showFileModified={settings.showFileModified} showFileSize={settings.showFileSize} fileColumnWidths={settings.fileColumnWidths} onColumnWidthsChange={handleColumnWidthsChange} />
               ) : (
                 <div className="fb-empty">Click header to connect</div>
               )}
@@ -2336,7 +2290,7 @@ export default function App() {
               onDrop={e => handleDrop("bottom", e)}
             >
               {bottomConn.type === "remote" ? (
-                <FileBrowser type="remote" sessionId={bottomConn.sessionId} currentPath={bottomRemotePath} refreshKey={refreshKey} onNavigate={handleBottomNavigate} onOpenFile={openEditor} onDownload={handleBottomContextDownload} onDelete={(f) => {
+                <FileBrowser key={bottomConn.sessionId} type="remote" sessionId={bottomConn.sessionId} currentPath={bottomRemotePath} refreshKey={refreshKey} onNavigate={handleBottomNavigate} onOpenFile={openEditor} onDownload={handleBottomContextDownload} onDelete={(f) => {
                   invoke("sftp_delete", { id: bottomConn.sessionId, path: f.path }).then(() => setRefreshKey(k => k + 1)).catch(e => showToast(String(e)));
                 }} onBatchDownload={handleBottomBatchDownload} onBatchDelete={async (files) => {
                   for (const f of files) {
@@ -2500,7 +2454,7 @@ export default function App() {
         show={!!conflict}
         fileName={lastConflict?.fileName ?? ""}
         copyName={lastConflict?.copyName ?? ""}
-        onReplace={lastConflict?.onReplace ?? (() => {})}
+        onReplace={lastConflict?.onReplace}
         onRename={lastConflict?.onRename ?? (() => {})}
         onCancel={lastConflict?.onCancel ?? (() => {})}
       />
@@ -2510,7 +2464,7 @@ export default function App() {
         history={history}
         onConnect={handlePickerConnect}
         onReconnect={handlePickerReconnect}
-        onUpdateConnection={handleUpdateConnection}
+        onUpdateConnection={connectionStore.edit}
         onDeleteConnection={handleDeleteConnection}
         onReorder={handleReorderHistory}
         onLocal={handlePickerLocal}

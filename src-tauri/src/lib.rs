@@ -1,5 +1,9 @@
+#[cfg(any(target_os = "macos", target_os = "ios"))]
+mod desktop_link;
 mod file_ops;
 #[cfg(target_os = "ios")]
+mod ios_folder_picker;
+#[cfg(any(target_os = "ios", all(target_os = "macos", not(test))))]
 mod ios_keychain;
 mod sftp_manager;
 mod ssh_manager;
@@ -9,7 +13,7 @@ mod windows_support;
 mod windows_drag_out;
 
 use serde::{Deserialize, Serialize};
-use ssh_manager::{HostKeyProbe, HostKeyTrustManager, SftpSession, SshManager, TransferManager};
+use ssh_manager::{HostKeyProbe, HostKeyTrustManager, SftpSession, SshManager, SshRoute, TransferManager};
 use std::collections::HashMap;
 #[cfg(target_os = "macos")]
 use std::ffi::{c_char, c_void, CStr, CString};
@@ -21,7 +25,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use std::time::Instant;
 use tauri::async_runtime;
-use tauri::{AppHandle, Emitter, Manager, State};
+#[cfg(any(desktop, target_os = "ios"))]
+use tauri::Manager;
+use tauri::{AppHandle, Emitter, State};
 
 #[cfg(target_os = "macos")]
 #[repr(C)]
@@ -599,8 +605,7 @@ fn data_dir() -> Result<std::path::PathBuf, String> {
     {
         // iOS apps are sandboxed; keep state under Application Support rather
         // than a hidden directory in the container root.
-        return Ok(std::path::Path::new(&home)
-            .join("Library/Application Support/Weterm"));
+        Ok(std::path::Path::new(&home).join("Library/Application Support/Weterm"))
     }
     #[cfg(not(target_os = "ios"))]
     Ok(std::path::Path::new(&home).join(".weterm"))
@@ -637,10 +642,13 @@ fn backup_corrupt_file(path: &std::path::Path) -> Option<std::path::PathBuf> {
 }
 
 #[tauri::command]
-async fn save_connections(list: Vec<SavedConnection>) -> Result<(), String> {
+async fn save_connections(_app: AppHandle, list: Vec<SavedConnection>) -> Result<(), String> {
     let p = connections_path()?;
     let s = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
-    file_ops::atomic_write(&p, s.as_bytes())
+    file_ops::atomic_write(&p, s.as_bytes())?;
+    #[cfg(target_os = "macos")]
+    _app.state::<Arc<desktop_link::host::Host>>().saved_changed().await;
+    Ok(())
 }
 
 #[tauri::command]
@@ -662,17 +670,31 @@ async fn load_connections() -> Result<Vec<SavedConnection>, String> {
 
 // ── SSH host-key confirmation ──
 
+async fn ssh_route(_app: &AppHandle, desktop_id: Option<String>, _host: &str, _port: u16) -> Result<SshRoute, String> {
+    let Some(_id) = desktop_id else { return Ok(SshRoute::Direct); };
+    #[cfg(target_os = "ios")]
+    {
+        let route = _app.state::<Arc<desktop_link::phone::Phone>>().route(&_id, _host, _port).await?;
+        Ok(SshRoute::Desktop(Arc::new(route)))
+    }
+    #[cfg(not(target_os = "ios"))]
+    Err("Desktop routing is only supported on iOS".into())
+}
+
 #[tauri::command]
 async fn ssh_probe_host_key(
+    app: AppHandle,
     state: State<'_, Arc<AppState>>,
     host: String,
     port: u16,
+    desktop_id: Option<String>,
 ) -> Result<HostKeyProbe, String> {
     if host.trim().is_empty() || port == 0 {
         return Err("Invalid SSH host or port".into());
     }
     let state = state.inner().clone();
-    async_runtime::spawn_blocking(move || state.host_key_trust.probe(&host, port))
+    let route = ssh_route(&app, desktop_id, &host, port).await?;
+    async_runtime::spawn_blocking(move || state.host_key_trust.probe(&host, port, &route))
         .await
         .map_err(|e| e.to_string())?
 }
@@ -874,9 +896,7 @@ async fn start_windows_drag_out(
         let mgr = state.transfers.lock().map_err(|e| e.to_string())?;
         mgr.get(&session_id)?
     };
-    let home = home_dir().unwrap_or_else(|| "C:\\Users\\Public".into());
-    let stage_dir = std::path::Path::new(&home)
-        .join(".weterm")
+    let stage_dir = data_dir()?
         .join("cache")
         .join(format!("drag-{}", unique_suffix()));
     std::fs::create_dir_all(&stage_dir).map_err(|e| format!("Create staging folder: {e}"))?;
@@ -933,7 +953,7 @@ async fn start_windows_drag_out(
                 if is_dir {
                     TransferManager::download_dir(&sess, &remote, &destination.to_string_lossy(), &transfer_id, &app, &token)
                 } else {
-                    TransferManager::download(&sess, &remote, &destination.to_string_lossy(), &transfer_id, &app, &token)
+                    TransferManager::download(&sess, &remote, &destination.to_string_lossy(), &transfer_id, &app, &token, false)
                 }
             }
         })
@@ -989,7 +1009,10 @@ async fn start_windows_drag_out(
 // ── Terminal commands (connections lock) ──
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 async fn ssh_connect(
+    app: AppHandle,
+    desktop_id: Option<String>,
     state: State<'_, Arc<AppState>>,
     id: String,
     host: String,
@@ -998,59 +1021,20 @@ async fn ssh_connect(
     password: Option<String>,
     key_path: Option<String>,
 ) -> Result<String, String> {
+    let route = ssh_route(&app, desktop_id, &host, port).await?;
     let state = state.inner().clone();
     async_runtime::spawn_blocking(move || {
         if host.trim().is_empty() || username.trim().is_empty() || port == 0 {
             return Err("Invalid connection details".into());
         }
         let connection = SshManager::create_connection(
-            &host,
-            port,
-            &username,
-            password.as_deref(),
-            key_path.as_deref(),
+            &host, port, &username, password.as_deref(), key_path.as_deref(), &route,
         )?;
-        // Dedicated transfer session and a separate quick SFTP session so
-        // long transfers never block terminal or file browsing.
-        let sftp_sess = match SftpSession::connect(
-            &host,
-            port,
-            &username,
-            password.as_deref(),
-            key_path.as_deref(),
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = state
-                    .connections
-                    .lock()
-                    .map_err(|e| e.to_string())?
-                    .disconnect(&id);
-                return Err(e);
-            }
-        };
-        let quick_sess = match SftpSession::connect(
-            &host,
-            port,
-            &username,
-            password.as_deref(),
-            key_path.as_deref(),
-        ) {
-            Ok(s) => s,
-            Err(e) => {
-                let _ = state
-                    .connections
-                    .lock()
-                    .map_err(|e| e.to_string())?
-                    .disconnect(&id);
-                state
-                    .transfers
-                    .lock()
-                    .map_err(|e| e.to_string())?
-                    .remove(&id);
-                return Err(e);
-            }
-        };
+        // Sessions aren't published until all three have opened. On error
+        // dropping the locals releases only this attempt's resources.
+        let (sftp_sess, quick_sess) = SftpSession::connect_pair(
+            &host, port, &username, password.as_deref(), key_path.as_deref(), &route,
+        )?;
         // Shell banners and chrooted SFTP roots can differ from `echo ~`.
         let home = quick_sess
             .sftp()?
@@ -1258,6 +1242,7 @@ async fn sftp_download(
     remote_path: String,
     local_path: String,
     transfer_id: String,
+    overwrite: Option<bool>,
 ) -> Result<(), String> {
     let state = state.inner().clone();
     // Create cancel token before spawning thread (so frontend can cancel immediately)
@@ -1296,7 +1281,7 @@ async fn sftp_download(
             }
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            TransferManager::download(&sess, &rp, &le, &tid, &app, &token)
+            TransferManager::download(&sess, &rp, &le, &tid, &app, &token, overwrite.unwrap_or(false))
         }));
         let final_result = match result {
             Ok(r) => r,
@@ -1326,6 +1311,7 @@ async fn sftp_upload(
     local_path: String,
     remote_path: String,
     transfer_id: String,
+    overwrite: Option<bool>,
 ) -> Result<(), String> {
     let state = state.inner().clone();
     let local_expanded = expand_local(&local_path)?;
@@ -1362,7 +1348,7 @@ async fn sftp_upload(
             }
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            TransferManager::upload(&sess, &le, &rp, &tid, &app, &token)
+            TransferManager::upload(&sess, &le, &rp, &tid, &app, &token, overwrite.unwrap_or(false))
         }));
         let final_result = match result {
             Ok(r) => r,
@@ -1454,9 +1440,13 @@ async fn sftp_upload_dir(
     local_path: String,
     remote_path: String,
     transfer_id: String,
+    exclusive_root: Option<bool>,
 ) -> Result<(), String> {
     let state = state.inner().clone();
     let lp = expand_local(&local_path)?;
+    let exclusive_root = exclusive_root.unwrap_or(true);
+    #[cfg(target_os = "ios")]
+    let staged_upload_guard = ios_folder_picker::StagedUploadGuard::new(&lp);
     let sess = {
         let mgr = state.transfers.lock().map_err(|e| e.to_string())?;
         mgr.get(&id)?
@@ -1484,16 +1474,20 @@ async fn sftp_upload_dir(
                 );
                 let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
                 let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
+                #[cfg(target_os = "ios")]
+                ios_folder_picker::cleanup_if_staged(&lp);
                 return;
             }
         };
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            TransferManager::upload_dir(&sess, &lp, &rp, &tid, &app, &token)
+            TransferManager::upload_dir(&sess, &lp, &rp, &tid, &app, &token, exclusive_root)
         }));
         let final_result = match result {
             Ok(r) => r,
             Err(_) => Err("Transfer thread panicked".into()),
         };
+        #[cfg(target_os = "ios")]
+        ios_folder_picker::cleanup_if_staged(&lp);
         let _ = app.emit(
             "transfer-complete",
             serde_json::json!({
@@ -1504,6 +1498,8 @@ async fn sftp_upload_dir(
         let _ = ts_sessions.lock().map(|mut m| m.remove(&tid));
         let _ = token_state.cancel_tokens.lock().map(|mut m| m.remove(&tid));
     });
+    #[cfg(target_os = "ios")]
+    staged_upload_guard.disarm();
     Ok(())
 }
 
@@ -1892,7 +1888,7 @@ fn activity_path(
 ) -> Result<std::path::PathBuf, String> {
     file_ops::validate_name(host)?;
     file_ops::validate_name(username)?;
-    let dir = std::path::PathBuf::from(resolve_tilde(base_path));
+    let dir = storage_folder(base_path, "activity")?;
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     Ok(dir.join(format!("{}@{}:{}.json", username, host, port)))
 }
@@ -2266,9 +2262,8 @@ fn default_status_style() -> String {
     "text".into()
 }
 fn default_activity_save_path() -> String {
-    let home = home_dir().unwrap_or_else(|| ".".into());
-    std::path::Path::new(&home)
-        .join(".weterm")
+    data_dir()
+        .unwrap_or_else(|_| ".weterm".into())
         .join("activity")
         .to_string_lossy()
         .into_owned()
@@ -2705,15 +2700,13 @@ async fn get_default_local_dir() -> Result<String, String> {
         #[cfg(target_os = "ios")]
         {
             let documents = std::path::Path::new(&home).join("Documents");
-            let _ = std::fs::create_dir_all(&documents);
+            std::fs::create_dir_all(&documents).map_err(|e| format!("Cannot open Documents: {e}"))?;
             Ok(documents.to_string_lossy().into_owned())
         }
         #[cfg(not(any(target_os = "windows", target_os = "ios")))]
         {
-            Ok(std::path::Path::new(&home)
-                .join("Desktop")
-                .to_string_lossy()
-                .into_owned())
+            let desktop = std::path::Path::new(&home).join("Desktop");
+            Ok(if desktop.is_dir() { desktop.to_string_lossy().into_owned() } else { home })
         }
     })
     .await
@@ -2738,6 +2731,75 @@ async fn local_delete(path: String) -> Result<(), String> {
     .map_err(|e| e.to_string())?
 }
 
+/// Import a file picked through the system document picker (iOS Files) into
+/// one of Weterm's local folders. The picker copies the selection into a
+/// temporary cache location first, so copy it into the destination directory
+/// to keep it under the user's control.
+#[tauri::command]
+async fn local_import_file(source_path: String, dest_path: String) -> Result<(), String> {
+    async_runtime::spawn_blocking(move || {
+        let src = resolve_tilde(&source_path);
+        let dst = resolve_tilde(&dest_path);
+        let mut source = std::fs::File::open(&src)
+            .map_err(|e| format!("Cannot read selected file: {}", e))?;
+        let meta = source
+            .metadata()
+            .map_err(|e| format!("Cannot read selected file: {}", e))?;
+        if !meta.is_file() {
+            return Err("Only files can be imported".into());
+        }
+        if let Some(parent) = std::path::Path::new(&dst).parent() {
+            std::fs::create_dir_all(parent).map_err(|e| format!("mkdir: {}", e))?;
+        }
+        // create_new makes the no-overwrite guarantee atomic. If copying fails,
+        // remove the new partial file and leave everything else untouched.
+        let mut destination = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&dst)
+        {
+            Ok(file) => file,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                return Err("A file with that name already exists".into());
+            }
+            Err(e) => return Err(format!("Cannot create destination file: {}", e)),
+        };
+        if let Err(e) = std::io::copy(&mut source, &mut destination) {
+            drop(destination);
+            let _ = std::fs::remove_file(&dst);
+            return Err(format!("Copy failed: {}", e));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+async fn pick_upload_folder() -> Result<Option<String>, String> {
+    ios_folder_picker::pick_folder().await
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+async fn pick_upload_folder() -> Result<Option<String>, String> {
+    Err("Folder picker is only available on iOS".into())
+}
+
+#[cfg(target_os = "ios")]
+#[tauri::command]
+async fn discard_upload_staging(path: String) {
+    let _ = async_runtime::spawn_blocking(move || {
+        ios_folder_picker::cleanup_if_staged(&path);
+    })
+    .await;
+}
+
+#[cfg(not(target_os = "ios"))]
+#[tauri::command]
+async fn discard_upload_staging(_path: String) {}
+
 #[tauri::command]
 async fn local_create_dir(path: String) -> Result<(), String> {
     async_runtime::spawn_blocking(move || {
@@ -2759,7 +2821,8 @@ async fn local_rename(old_path: String, new_path: String) -> Result<(), String> 
         if std::fs::symlink_metadata(&new).is_ok() {
             return Err("An item with that name already exists".into());
         }
-        std::fs::rename(&old, &new).map_err(|e| format!("Failed to rename: {}", e))
+        file_ops::rename_noreplace(std::path::Path::new(&old), std::path::Path::new(&new))
+            .map_err(|e| format!("Failed to rename: {e}"))
     })
     .await
     .map_err(|e| e.to_string())?
@@ -2781,8 +2844,17 @@ async fn local_read_file(path: String) -> Result<String, String> {
 #[tauri::command]
 async fn import_key_file(source: String, name: String) -> Result<String, String> {
     async_runtime::spawn_blocking(move || {
-        let data = std::fs::read(&source)
-            .map_err(|e| format!("Cannot read selected key file: {e}"))?;
+        use std::io::{Read, Write};
+        const MAX_KEY_BYTES: u64 = 8 * 1024 * 1024;
+        let input = std::fs::File::open(&source).map_err(|e| format!("Cannot read selected key file: {e}"))?;
+        if !input.metadata().map_err(|e| e.to_string())?.is_file() {
+            return Err("Choose a regular key file".into());
+        }
+        let mut data = Vec::new();
+        input.take(MAX_KEY_BYTES + 1).read_to_end(&mut data).map_err(|e| format!("Cannot read selected key file: {e}"))?;
+        if data.is_empty() || data.len() as u64 > MAX_KEY_BYTES {
+            return Err("Selected key file is empty or exceeds 8 MiB".into());
+        }
         let dir = data_dir()?.join("keys");
         std::fs::create_dir_all(&dir)
             .map_err(|e| format!("Cannot create keys folder: {e}"))?;
@@ -2804,21 +2876,30 @@ async fn import_key_file(source: String, name: String) -> Result<String, String>
                 format!("{stem}-{index}")
             };
             let target = dir.join(&candidate_name);
-            if target.exists() {
-                if std::fs::read(&target).map(|existing| existing == data).unwrap_or(false) {
-                    return Ok(target.to_string_lossy().into_owned());
+            let durable_path = || {
+                // An iOS update can change the sandbox's absolute container path.
+                #[cfg(target_os = "ios")]
+                if let Some(home) = home_dir() {
+                    if let Ok(path) = target.strip_prefix(home) {
+                        return format!("~/{}", path.to_string_lossy());
+                    }
+                }
+                target.to_string_lossy().into_owned()
+            };
+            if let Ok(meta) = std::fs::symlink_metadata(&target) {
+                if meta.is_file() && meta.len() == data.len() as u64
+                    && std::fs::read(&target).is_ok_and(|existing| existing == data) {
+                    return Ok(durable_path());
                 }
                 continue;
             }
-            std::fs::write(&target, &data)
-                .map_err(|e| format!("Cannot store key file: {e}"))?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o600))
-                    .map_err(|e| format!("Cannot protect key file permissions: {e}"))?;
+            let mut replacement = file_ops::LocalReplacement::new(&target)?;
+            replacement.file.write_all(&data).map_err(|e| format!("Cannot store key file: {e}"))?;
+            if let Err(error) = replacement.commit_new() {
+                if std::fs::symlink_metadata(&target).is_ok() { continue; }
+                return Err(format!("Cannot store key file: {error}"));
             }
-            return Ok(target.to_string_lossy().into_owned());
+            return Ok(durable_path());
         }
         Err("Too many key files with the same name".into())
     })
@@ -2979,8 +3060,18 @@ async fn save_custom_commands(commands: Vec<CustomCommand>) -> Result<(), String
 
 // ── Notepad persistence ──
 
+// The UI can request the default path before settings load. Keep default
+// folders in the current profile even then, without redirecting user paths.
+fn storage_folder(path: &str, folder: &str) -> Result<std::path::PathBuf, String> {
+    if path.is_empty() || path == format!("~/.weterm/{folder}") {
+        Ok(data_dir()?.join(folder))
+    } else {
+        Ok(resolve_tilde(path).into())
+    }
+}
+
 fn resolve_notepad_dir(path: &str) -> Result<std::path::PathBuf, String> {
-    let expanded = std::path::PathBuf::from(resolve_tilde(path));
+    let expanded = storage_folder(path, "notepad")?;
     std::fs::create_dir_all(&expanded).map_err(|e| e.to_string())?;
     Ok(expanded)
 }
@@ -3207,6 +3298,21 @@ mod native_file_promise_tests {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let builder = builder.manage(Arc::new(desktop_link::host::Host::default())).setup(|app| {
+        let host = app.state::<Arc<desktop_link::host::Host>>().inner().clone();
+        async_runtime::spawn(async move { host.restore().await; });
+        Ok(())
+    });
+    #[cfg(target_os = "ios")]
+    let builder = builder.setup(|app| {
+        let handle = app.handle().clone();
+        let phone = desktop_link::phone::Phone::default().with_close_handler(move |id| {
+            let _ = handle.emit("desktop-link-closed", id);
+        });
+        app.manage(Arc::new(phone));
+        Ok(())
+    });
 
     // Menus and the desktop window-close guard only exist on desktop targets.
     #[cfg(desktop)]
@@ -3278,6 +3384,26 @@ pub fn run() {
             remote_network_prev: Mutex::new(HashMap::new()),
         }))
         .invoke_handler(tauri::generate_handler![
+            #[cfg(target_os = "macos")]
+            desktop_link::host::desktop_link_status,
+            #[cfg(target_os = "macos")]
+            desktop_link::host::desktop_link_invite,
+            #[cfg(target_os = "macos")]
+            desktop_link::host::desktop_link_control,
+            #[cfg(target_os = "ios")]
+            ios_folder_picker::scan_desktop_code,
+            #[cfg(target_os = "ios")]
+            desktop_link::phone::phone_link_preview,
+            #[cfg(target_os = "ios")]
+            desktop_link::phone::phone_link_pair,
+            #[cfg(target_os = "ios")]
+            desktop_link::phone::phone_link_restrict,
+            #[cfg(target_os = "ios")]
+            desktop_link::phone::phone_link_path,
+            #[cfg(target_os = "ios")]
+            desktop_link::phone::phone_link_status,
+            #[cfg(target_os = "ios")]
+            desktop_link::phone::phone_link_forget,
             ssh_probe_host_key,
             ssh_confirm_host_key,
             sf_symbol_png,
@@ -3304,6 +3430,9 @@ pub fn run() {
             get_home_dir,
             get_default_local_dir,
             local_delete,
+            local_import_file,
+            pick_upload_folder,
+            discard_upload_staging,
             local_create_dir,
             local_rename,
             local_read_file,
@@ -3340,6 +3469,18 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("error building Weterm")
         .run(|app, event| {
+            // Only after the quit guard accepted the close. Avoid waiting for
+            // a long QUIC drain on an unreachable phone during application exit.
+            #[cfg(target_os = "macos")]
+            if matches!(&event, tauri::RunEvent::Exit) {
+                let host = app.state::<Arc<desktop_link::host::Host>>().inner().clone();
+                let (done, closed) = std::sync::mpsc::channel();
+                async_runtime::spawn(async move {
+                    host.shutdown().await;
+                    let _ = done.send(());
+                });
+                let _ = closed.recv_timeout(Duration::from_millis(600));
+            }
             // Route menu Quit / Cmd+Q through the same unsaved-work guard as window close.
             #[cfg(desktop)]
             if let tauri::RunEvent::ExitRequested { api, .. } = event {
@@ -3365,6 +3506,18 @@ mod settings_tests {
         assert_eq!(decode_keychain_password(b"no-newline".to_vec()).unwrap(), "no-newline");
         assert_eq!(keychain_account("root", "example.com", 2222), "root@[example.com]:2222");
         assert_eq!(legacy_keychain_account("root", "example.com"), "root@example.com");
+    }
+
+    #[test]
+    fn default_and_explicit_profile_folders_are_distinct() {
+        for name in ["notepad", "activity"] {
+            assert_eq!(
+                storage_folder(&format!("~/.weterm/{name}"), name).unwrap(),
+                data_dir().unwrap().join(name)
+            );
+            let custom = std::env::temp_dir().join("custom").join(name);
+            assert_eq!(storage_folder(&custom.to_string_lossy(), name).unwrap(), custom);
+        }
     }
 
     #[test]

@@ -4,12 +4,16 @@ import { listen } from "@tauri-apps/api/event";
 import { ask } from "@tauri-apps/plugin-dialog";
 import { ArrowLeftRight, ChevronLeft, FolderOpen, Power, SquareTerminal, X } from "lucide-react";
 import type { AppSettings, SavedConnection, SessionConfig } from "../types";
-import { connectionKey, COLOR_KEYS, normalizeHost, parseTheme } from "../logic";
+import { canReuseSecret, checkConnectionEdit, createConnectionStore } from "../savedConnections";
+import { createId, COLOR_KEYS, normalizeHost, parseTheme } from "../logic";
 import { defaultMonoFontStack } from "../platform";
 import { progressStore, type ProgressData } from "../progressStore";
 import { showToast } from "../toastStore";
+import { expectTerminalClose } from "../terminalClose";
 import ToastHost from "../components/ToastHost";
 import MobileHome from "./MobileHome";
+import SessionLinkPath from "./SessionLinkPath";
+import { formatAddress } from "./desktopLink";
 import type { OpenFormRequest } from "./MobileHome";
 import MobileFiles from "./MobileFiles";
 import MobileTerminal from "./MobileTerminal";
@@ -64,34 +68,33 @@ export default function MobileApp() {
   const [activeId, setActiveId] = useState<string | null>(null);
   const [tab, setTab] = useState<MobileTab>("terminal");
   const [transfers, setTransfers] = useState<MobileTransfer[]>([]);
+  const [downloadRevision, setDownloadRevision] = useState(0);
   const [hostKeyPrompt, setHostKeyPrompt] = useState<HostKeyProbe | null>(null);
   const [openFormRequest, setOpenFormRequest] = useState<OpenFormRequest | null>(null);
   const [showTransfersSheet, setShowTransfersSheet] = useState(false);
+  const [showLocalFilesSheet, setShowLocalFilesSheet] = useState(false);
+  const [filesInitialMode, setFilesInitialMode] = useState<"remote" | "local">("remote");
 
-  const historyRef = useRef(history);
-  historyRef.current = history;
+  const connectionStore = useMemo(() => createConnectionStore(invoke, setHistory, showToast), []);
   const sessionsRef = useRef(sessions);
   sessionsRef.current = sessions;
   const transfersRef = useRef(transfers);
   transfersRef.current = transfers;
   const hostKeyDecisionRef = useRef<((accepted: boolean) => void) | null>(null);
   const formNonceRef = useRef(0);
-  const connectionsQueue = useRef<Promise<unknown>>(Promise.resolve());
   const tpBufferRef = useRef<Record<string, TransferProgressPayload>>({});
   const tpTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const transferDoneRef = useRef(new Map<string, () => void>());
 
   // ── Boot: load saved connections and settings ──
   useEffect(() => {
     let disposed = false;
     Promise.allSettled([
-      invoke<SavedConnection[]>("load_connections"),
+      connectionStore.load(),
       invoke<AppSettings>("load_settings"),
     ]).then(([connections, loadedSettings]) => {
       if (disposed) return;
-      if (connections.status === "fulfilled") {
-        historyRef.current = connections.value;
-        setHistory(connections.value);
-      } else {
+      if (connections.status === "rejected") {
         showToast(`Cannot load saved connections: ${connections.reason}`);
       }
       if (loadedSettings.status === "fulfilled") {
@@ -100,7 +103,7 @@ export default function MobileApp() {
       setReady(true);
     });
     return () => { disposed = true; };
-  }, []);
+  }, [connectionStore]);
 
   // Track the visual viewport so the on-screen keyboard shrinks the app
   // instead of covering the terminal key bar or the active input.
@@ -150,17 +153,6 @@ export default function MobileApp() {
       return () => media.removeEventListener("change", handler);
     }
   }, [settings.theme, settings.uiFontSize, settings.uiFontFamily, settings.terminalFontFamily, settings.customColors]);
-
-  const updateSavedConnections = useCallback((update: (current: SavedConnection[]) => SavedConnection[]) => {
-    const pending = connectionsQueue.current.catch(() => {}).then(async () => {
-      const next = update(historyRef.current);
-      await invoke("save_connections", { list: next });
-      historyRef.current = next;
-      setHistory(next);
-    });
-    connectionsQueue.current = pending;
-    return pending;
-  }, []);
 
   // ── Host-key confirmation ──
   const answerHostKeyPrompt = useCallback((accepted: boolean) => {
@@ -222,6 +214,7 @@ export default function MobileApp() {
       }
       const final = progressStore.getSnapshot()[id];
       const cancelled = !success && /cancelled/i.test(error);
+      if (success) setDownloadRevision(n => n + 1);
       if (!success && !cancelled) showToast(`Transfer failed: ${error}`);
       if (final) progressStore.update(id, { ...final, speed: 0, eta: 0 });
       setTransfers(prev => prev.map(item => item.id === id ? {
@@ -233,6 +226,11 @@ export default function MobileApp() {
         speed: 0,
         eta: 0,
       } : item));
+      const done = transferDoneRef.current.get(id);
+      if (done) {
+        transferDoneRef.current.delete(id);
+        done();
+      }
     });
 
     return () => {
@@ -255,14 +253,25 @@ export default function MobileApp() {
       written: 0, total: 0, speed: 0, eta: 0,
     };
     setTransfers(prev => [...prev, entry]);
+    let resolveDone: (() => void) | undefined;
+    const completed = new Promise<void>(resolve => {
+      resolveDone = resolve;
+      transferDoneRef.current.set(entry.id, resolve);
+    });
     try {
       await task();
     } catch (error) {
+      transferDoneRef.current.delete(entry.id);
+      resolveDone?.();
       setTransfers(prev => prev.map(t => t.id === entry.id
         ? { ...t, status: "error", error: String(error) }
         : t));
       showToast(`Transfer failed: ${error}`);
+      return;
     }
+    // All startTransfer callers launch background SFTP commands. Wait for
+    // their completion event so callers can refresh the file list in place.
+    await completed;
   }, []);
 
   const cancelTransfer = useCallback(async (id: string) => {
@@ -274,12 +283,11 @@ export default function MobileApp() {
   }, []);
 
   const clearFinishedTransfers = useCallback(() => {
-    setTransfers(prev => {
-      for (const item of prev) {
-        if (item.status !== "waiting" && item.status !== "transferring") progressStore.remove(item.id);
-      }
-      return prev.filter(t => t.status === "waiting" || t.status === "transferring");
-    });
+    const finished = new Set(transfersRef.current
+      .filter(item => item.status !== "waiting" && item.status !== "transferring")
+      .map(item => item.id));
+    for (const id of finished) progressStore.remove(id);
+    setTransfers(prev => prev.filter(item => !finished.has(item.id)));
   }, []);
 
   // ── Connecting ──
@@ -293,38 +301,33 @@ export default function MobileApp() {
     const username = values.username.trim();
     const authType = values.authType;
     const keyPath = values.keyPath.trim();
+    const desktopId = values.desktopId;
+    if (desktopId !== undefined && (!desktopId || saved || presetPassword !== undefined)) {
+      throw new Error("电脑连接需要单独登录。");
+    }
 
+    const identity = { username, host, port, authType, keyPath };
+    if (saved) checkConnectionEdit(history, saved, identity);
     let password = presetPassword ?? values.password;
-    if (authType !== "agent" && !password && saved?.hasKeychainSecret) {
-      const sameEndpoint = saved.username === username && saved.host === host && saved.port === port;
-      const sameAuth = saved.authType === authType;
-      if (sameEndpoint && sameAuth) {
-        try {
-          password = await invoke<string>("keychain_get", {
-            username: saved.username, host: saved.host, port: saved.port,
-          });
-        } catch (error) {
-          if (authType === "password") {
-            throw new Error(`The saved password could not be read from the Keychain: ${error}`);
-          }
-        }
-      } else if (sameAuth && authType === "password") {
-        try {
-          password = await invoke<string>("keychain_get", {
-            username: saved.username, host: saved.host, port: saved.port,
-          });
-        } catch (error) {
-          throw new Error(`The saved password could not be read from the Keychain: ${error}`);
-        }
+    let usedSavedSecret = !!presetPassword;
+    if (saved && !password && canReuseSecret(saved, identity)) {
+      try {
+        password = await invoke<string>("keychain_get", { username, host, port });
+        usedSavedSecret = true;
+      } catch (error) {
+        throw new Error(`Cannot read the saved credential. Enter it again to connect. ${error}`);
       }
     }
     if (authType === "password" && !password) throw new Error("Enter a password for this connection");
 
     // Confirm unknown host keys before any password or key material is sent.
-    const probe = await invoke<HostKeyProbe>("ssh_probe_host_key", { host, port });
+    const probe = await invoke<HostKeyProbe>("ssh_probe_host_key", { host, port, desktopId });
     if (!probe.known) {
       if (!probe.challengeId) throw new Error("Host-key confirmation is missing its challenge token");
-      if (hostKeyDecisionRef.current) throw new Error("Another host-key confirmation is already open");
+      if (hostKeyDecisionRef.current) {
+        await invoke("ssh_confirm_host_key", { challengeId: probe.challengeId, accept: false });
+        throw new Error("Another host-key confirmation is already open");
+      }
       const accepted = await new Promise<boolean>(resolve => {
         hostKeyDecisionRef.current = resolve;
         setHostKeyPrompt(probe);
@@ -333,65 +336,30 @@ export default function MobileApp() {
       if (!accepted) throw new Error("Connection cancelled; the host key was not saved");
     }
 
-    const id = crypto.randomUUID();
+    const id = createId();
     const name = values.name.trim() || `${username}@${host}`;
     const homePath = await invoke<string>("ssh_connect", {
-      id, host, port, username,
+      id, host, port, username, desktopId,
       password: authType !== "agent" ? password : null,
       keyPath: authType === "key" ? keyPath : null,
     });
 
-    let keychainSaved = false;
-    if (authType !== "agent" && password) {
-      try {
-        await invoke("keychain_save", { username, host, port, password });
-        keychainSaved = true;
-      } catch (error) {
-        showToast(`Connected, but password could not be saved: ${error}`);
-      }
-    }
-
-    if (saved?.hasKeychainSecret) {
-      const keyChanged = saved.username !== username || saved.host !== host || saved.port !== port;
-      const authChanged = saved.authType !== authType;
-      if (keyChanged || authType === "agent" || (authChanged && !password)) {
-        invoke("keychain_delete", {
-          username: saved.username, host: saved.host, port: saved.port,
-        }).catch(error => showToast(String(error)));
-      }
-    }
-
-    const existing = historyRef.current.find(item =>
-      connectionKey(item) === connectionKey({ username, host, port }));
-    const sameAsSaved = !!saved
-      && saved.username === username && saved.host === host && saved.port === port
-      && saved.authType === authType;
-    const record: SavedConnection = {
-      name,
-      host, port, username, authType,
-      keyPath: authType === "key" ? keyPath : undefined,
-      hasKeychainSecret: authType !== "agent" && (keychainSaved || (sameAsSaved && !!saved?.hasKeychainSecret)),
-      group: existing?.group ?? saved?.group,
-      favorite: existing?.favorite ?? saved?.favorite,
-      order: existing?.order ?? saved?.order,
-      lastUsed: Date.now(),
-    };
-    try {
-      await updateSavedConnections(current =>
-        [record, ...current.filter(item => connectionKey(item) !== connectionKey(record))]);
-    } catch (error) {
-      showToast(`Cannot save connections: ${error}`);
-    }
-
     const config: SessionConfig = {
       id, name, host, port, username, authType,
       keyPath: authType === "key" ? keyPath : undefined,
-      password: authType !== "agent" ? password : undefined,
     };
-    setSessions(prev => [...prev, { id, name, homePath, connectedAt: Date.now(), config }]);
+    if (!desktopId) {
+      try {
+        await connectionStore.remember({ ...config, password }, saved, usedSavedSecret);
+      } catch (error) {
+        showToast(`Connected, but could not save the connection: ${error}`);
+      }
+    }
+    setOpenFormRequest(null);
+    setSessions(prev => [...prev, { id, name, homePath, connectedAt: Date.now(), config, desktopId }]);
     setActiveId(id);
     setTab("terminal");
-  }, [updateSavedConnections]);
+  }, [connectionStore, history]);
 
   const connectSaved = useCallback(async (saved: SavedConnection) => {
     if (saved.authType === "agent") {
@@ -449,17 +417,11 @@ export default function MobileApp() {
     }).catch(() => false);
     if (!confirmed) return;
     try {
-      await updateSavedConnections(current =>
-        current.filter(item => connectionKey(item) !== connectionKey(saved)));
-      if (saved.hasKeychainSecret) {
-        await invoke("keychain_delete", {
-          username: saved.username, host: saved.host, port: saved.port,
-        });
-      }
+      await connectionStore.remove(saved);
     } catch (error) {
       showToast(`Cannot remove connection: ${error}`);
     }
-  }, [updateSavedConnections]);
+  }, [connectionStore]);
 
   const disconnect = useCallback(async (id: string) => {
     const session = sessionsRef.current.find(item => item.id === id);
@@ -471,18 +433,19 @@ export default function MobileApp() {
         cancelLabel: "Cancel",
       }).catch(() => false);
       if (!confirmed) return;
+      expectTerminalClose([session.config]);
     }
     const activeTransfers = transfersRef.current.filter(item =>
       item.sessionId === id && (item.status === "waiting" || item.status === "transferring"));
     await Promise.allSettled(activeTransfers.map(item =>
       invoke("cancel_transfer", { transferId: item.id })));
     try { await invoke("ssh_disconnect", { id }); } catch { /* already closed */ }
-    const remaining = sessionsRef.current.filter(item => item.id !== id);
-    setSessions(remaining);
+    setSessions(prev => prev.filter(item => item.id !== id));
     setActiveId(current => current === id ? null : current);
   }, []);
 
   const resume = useCallback((id: string) => {
+    setOpenFormRequest(null);
     setActiveId(id);
     setTab("terminal");
   }, []);
@@ -502,8 +465,10 @@ export default function MobileApp() {
           <div className="m-splash-title">Weterm</div>
           <span className="m-spinner" />
         </div>
-      ) : activeSession ? (
-        <div className="m-workspace">
+      ) : null}
+      {sessions.length > 0 && (
+        <div className="m-workspace" style={activeSession ? undefined : { display: "none" }}>
+          {activeSession && (
           <header className="m-topbar">
             <button className="m-topbar-back" onClick={() => setActiveId(null)} aria-label="Back to sessions">
               <ChevronLeft size={22} /> Sessions
@@ -511,7 +476,9 @@ export default function MobileApp() {
             <div className="m-topbar-title">
               <div className="m-topbar-name">{activeSession.name}</div>
               <div className="m-topbar-sub">
-                {activeSession.config.username}@{activeSession.config.host}:{activeSession.config.port}
+                {activeSession.desktopId && !activeSession.disconnected
+                  ? <SessionLinkPath key={activeSession.id} desktopId={activeSession.desktopId} />
+                  : <>{activeSession.disconnected && "断开 · "}{activeSession.config.username}@{formatAddress(activeSession.config)}</>}
               </div>
             </div>
             <button
@@ -522,33 +489,49 @@ export default function MobileApp() {
               <Power size={18} />
             </button>
           </header>
+          )}
 
           <main className="m-content">
-            {/* Keep the terminal mounted while other tabs are open so switching
-                back preserves scrollback and avoids recreating xterm. */}
-            <div className={`m-pane${tab === "terminal" ? " active" : ""}`} aria-hidden={tab !== "terminal"}>
-              <MobileTerminal
-                key={activeSession.id}
-                session={activeSession.config}
-                fontSize={settings.terminalFontSize}
-                fontFamily={settings.terminalFontFamily}
-                terminalBgColor={settings.terminalBgColor}
-                terminalFgColor={settings.terminalFgColor}
-              />
-            </div>
-            {tab === "files" && (
+            {/* A PTY read consumes its bytes. Keep one xterm per live session
+                so returning home or switching servers never loses that output. */}
+            {sessions.map(session => {
+              const visible = tab === "terminal" && session.id === activeId;
+              return (
+                <div key={session.id} className={`m-pane${visible ? " active" : ""}`} aria-hidden={!visible}>
+                  <MobileTerminal
+                    session={session.config}
+                    viaMac={!!session.desktopId}
+                    onConnectionChange={connected => setSessions(prev => prev.map(item =>
+                      item.id === session.id ? { ...item, disconnected: !connected } : item))}
+                    fontSize={settings.terminalFontSize}
+                    fontFamily={settings.terminalFontFamily}
+                    terminalBgColor={settings.terminalBgColor}
+                    terminalFgColor={settings.terminalFgColor}
+                  />
+                </div>
+              );
+            })}
+            {activeSession && tab === "files" && (
               <MobileFiles
-                key={activeSession.id}
+                key={`${activeSession.id}:${filesInitialMode}`}
                 sessionId={activeSession.id}
-                homePath={activeSession.homePath}
+                homePath={activeSession.remotePath ?? activeSession.homePath}
+                onRemoteNavigate={path => setSessions(prev => prev.map(session =>
+                  session.id === activeSession.id ? { ...session, remotePath: path } : session))}
+                downloadRevision={downloadRevision}
                 startTransfer={startTransfer}
+                initialMode={filesInitialMode}
               />
             )}
-            {tab === "transfers" && (
+            {activeSession && tab === "transfers" && (
               <MobileTransfers
                 transfers={transfers}
                 onCancel={id => void cancelTransfer(id)}
                 onClearFinished={clearFinishedTransfers}
+                onOpenDownloadsFolder={() => {
+                  setFilesInitialMode("local");
+                  setTab("files");
+                }}
               />
             )}
           </main>
@@ -564,7 +547,10 @@ export default function MobileApp() {
             </button>
             <button
               className={tab === "files" ? "active" : ""}
-              onClick={() => setTab("files")}
+              onClick={() => {
+                setFilesInitialMode("remote");
+                setTab("files");
+              }}
               aria-label="Files"
             >
               <FolderOpen size={21} />
@@ -581,7 +567,8 @@ export default function MobileApp() {
             </button>
           </nav>
         </div>
-      ) : (
+      )}
+      {ready && !activeSession && (
         <MobileHome
           history={history}
           sessions={sessions}
@@ -600,7 +587,14 @@ export default function MobileApp() {
       {showTransfersSheet && (
         <div className="m-screen-overlay">
           <header className="m-topbar">
-            <button className="m-topbar-back" onClick={() => setShowTransfersSheet(false)} aria-label="Close transfers">
+            <button
+              className="m-topbar-back"
+              onClick={() => {
+                setShowLocalFilesSheet(false);
+                setShowTransfersSheet(false);
+              }}
+              aria-label="Close transfers"
+            >
               <X size={20} /> Close
             </button>
             <div className="m-topbar-title">
@@ -613,7 +607,30 @@ export default function MobileApp() {
               transfers={transfers}
               onCancel={id => void cancelTransfer(id)}
               onClearFinished={clearFinishedTransfers}
+              onOpenDownloadsFolder={() => setShowLocalFilesSheet(true)}
             />
+          </div>
+        </div>
+      )}
+
+      {showLocalFilesSheet && (
+        <div className="m-screen-overlay m-screen-overlay-pushed">
+          <header className="m-topbar">
+            <button
+              className="m-topbar-back"
+              onClick={() => setShowLocalFilesSheet(false)}
+              aria-label="Back to Transfers"
+            >
+              <ChevronLeft size={22} /> Transfers
+            </button>
+            <div className="m-topbar-title">
+              <div className="m-topbar-name">Downloads</div>
+              <div className="m-topbar-sub">On My iPhone</div>
+            </div>
+            <span className="m-topbar-spacer" />
+          </header>
+          <div className="m-content">
+            <MobileFiles localOnly initialMode="local" downloadRevision={downloadRevision} />
           </div>
         </div>
       )}
@@ -622,7 +639,7 @@ export default function MobileApp() {
         <HostKeyDialog probe={hostKeyPrompt} onAnswer={answerHostKeyPrompt} />
       )}
 
-      <ToastHost />
+      <ToastHost dismissAfter={5000} />
     </div>
   );
 }

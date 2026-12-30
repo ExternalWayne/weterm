@@ -9,11 +9,11 @@ if (!tauri) {
   let callbackId = 0;
 
   const sampleFiles = [
-    { name: "Projects", path: "/Users/binliu/Desktop/Projects", is_dir: true, size: 0, permissions: "drwxr-xr-x", modified: "Aug 12 09:41", owner: "binliu  staff", group: "staff" },
-    { name: "Screenshots", path: "/Users/binliu/Desktop/Screenshots", is_dir: true, size: 0, permissions: "drwxr-xr-x", modified: "Aug 11 18:02", owner: "binliu  staff", group: "staff" },
-    { name: "release-notes.md", path: "/Users/binliu/Desktop/release-notes.md", is_dir: false, size: 24576, permissions: "-rw-r--r--", modified: "Aug 12 10:15", owner: "binliu  staff", group: "staff" },
-    { name: "deploy.sh", path: "/Users/binliu/Desktop/deploy.sh", is_dir: false, size: 1320, permissions: "-rwxr-xr-x", modified: "Aug 10 22:47", owner: "binliu  staff", group: "staff" },
-    { name: "backup.tar.gz", path: "/Users/binliu/Desktop/backup.tar.gz", is_dir: false, size: 18874368, permissions: "-rw-r--r--", modified: "Aug 08 16:30", owner: "binliu  staff", group: "staff" },
+    { name: "Projects", path: "/Users/demo/Desktop/Projects", is_dir: true, size: 0, permissions: "drwxr-xr-x", modified: "Aug 12 09:41", owner: "demo  staff", group: "staff" },
+    { name: "Screenshots", path: "/Users/demo/Desktop/Screenshots", is_dir: true, size: 0, permissions: "drwxr-xr-x", modified: "Aug 11 18:02", owner: "demo  staff", group: "staff" },
+    { name: "release-notes.md", path: "/Users/demo/Desktop/release-notes.md", is_dir: false, size: 24576, permissions: "-rw-r--r--", modified: "Aug 12 10:15", owner: "demo  staff", group: "staff" },
+    { name: "deploy.sh", path: "/Users/demo/Desktop/deploy.sh", is_dir: false, size: 1320, permissions: "-rwxr-xr-x", modified: "Aug 10 22:47", owner: "demo  staff", group: "staff" },
+    { name: "backup.tar.gz", path: "/Users/demo/Desktop/backup.tar.gz", is_dir: false, size: 18874368, permissions: "-rw-r--r--", modified: "Aug 08 16:30", owner: "demo  staff", group: "staff" },
   ];
 
   const defaultSettings = {
@@ -58,9 +58,21 @@ if (!tauri) {
   const invoke = async (cmd: string, args?: Record<string, unknown>) => {
     switch (cmd) {
       case "get_home_dir":
-        return "/Users/binliu";
+        return "/Users/demo";
       case "get_default_local_dir":
-        return "/Users/binliu/Desktop";
+        return "/Users/demo/Desktop";
+      case "desktop_link_status":
+        return { running: false, online: false, connected: false, peerId: null, count: 1, mode: "smart", path: null, relays: [] };
+      case "phone_link_status":
+        return { desktopId: null, mode: "smart", relays: [], directOnly: false, canRestrict: false, path: null, connectionId: null, connected: false, targets: [], error: null };
+      case "phone_link_path":
+      case "phone_link_restrict":
+      case "scan_desktop_code":
+      case "phone_link_preview":
+      case "phone_link_pair":
+      case "desktop_link_invite":
+      case "desktop_link_control":
+        throw new Error("电脑配对仅在 WeTerm 原生应用中可用。");
       case "ssh_probe_host_key":
         return {
           known: false,
@@ -73,7 +85,7 @@ if (!tauri) {
       case "ssh_confirm_host_key":
         return null;
       case "ssh_connect":
-        return "/Users/binliu";
+        return "/Users/demo";
       case "keychain_get":
         return "preview-password";
       case "keychain_save":
@@ -116,7 +128,7 @@ if (!tauri) {
       case "local_list_files": {
         // Return children of the requested directory, never the parent itself.
         // Reusing the root rows here made expanding Projects recurse forever.
-        const path = String(args?.path ?? "~/Desktop").replace(/^~(?=\/|$)/, "/Users/binliu").replace(/\/+$/, "");
+        const path = String(args?.path ?? "~/Desktop").replace(/^~(?=\/|$)/, "/Users/demo").replace(/\/+$/, "");
         if (path.endsWith("/Projects")) {
           return [
             { ...sampleFiles[2], name: "README.md", path: `${path}/README.md` },
@@ -124,7 +136,7 @@ if (!tauri) {
             { ...sampleFiles[2], name: "项目说明 — a long document name.md", path: `${path}/项目说明 — a long document name.md` },
           ];
         }
-        if (["/Users/binliu", "/Users/binliu/Desktop"].includes(path)) {
+        if (["/Users/demo", "/Users/demo/Desktop"].includes(path)) {
           return sampleFiles.map(f => ({ ...f, path: `${path}/${f.name}` }));
         }
         return [];
@@ -177,7 +189,7 @@ if (!tauri) {
         return null;
       }
       case "plugin:dialog|message":
-        return "Yes";
+        return (args?.buttons as { OkCancelCustom?: string[] } | undefined)?.OkCancelCustom?.[0] ?? "Yes";
       case "plugin:dialog|save":
       case "plugin:dialog|open":
         return null;

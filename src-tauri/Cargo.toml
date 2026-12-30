@@ -1,7 +1,7 @@
 [package]
 name = "weterm"
-version = "1.1.5"
-description = "A MobaXterm-like SSH/SFTP client for macOS and Windows"
+version = "1.2.0"
+description = "SSH/SFTP for macOS, Windows and iOS with direct and relayed iPhone-to-Mac connections"
 authors = ["Benz lau"]
 edition = "2021"
 
@@ -9,13 +9,18 @@ edition = "2021"
 name = "weterm_lib"
 crate-type = ["lib", "cdylib", "staticlib"]
 
+# Stripping host-side proc macros can produce a misaligned Mach-O string
+# pool with Xcode 27. Leave build tools intact without changing app binaries.
+[profile.release.build-override]
+strip = "none"
+
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "~2.7.6", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-shell = "2"
-tauri-plugin-dialog = "2"
+tauri = { version = "~2.12.7", features = [] }
+tauri-plugin-shell = "~2.6.0"
+tauri-plugin-dialog = "~2.8.4"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ssh2 = "0.9"
@@ -25,6 +30,12 @@ libc = "0.2"
 # backend, so no OpenSSL build (or runtime DLL) is required there.
 [target.'cfg(unix)'.dependencies]
 openssl-sys = { version = "0.9", features = ["vendored"] }
+
+[target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
+base64 = "0.22"
+getrandom = "0.4"
+iroh = { version = "1.7", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", features = ["io-util", "net", "rt-multi-thread", "macros", "sync", "time"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [

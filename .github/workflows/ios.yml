@@ -23,11 +23,11 @@ jobs:
       - name: Ensure xcodegen is available
         run: command -v xcodegen >/dev/null || brew install xcodegen
       - name: Install frontend dependencies
-        run: npm install
-      - name: Build iOS simulator app (unsigned)
+        run: npm ci
+      - name: Build iOS simulator app with local signing for Keychain
         run: |
           set -o pipefail
-          npx tauri ios build --no-sign --debug --target aarch64-sim --ci 2>&1 | tee /tmp/ios-build.log || {
+          npx tauri ios build --target aarch64-sim --ci 2>&1 | tee /tmp/ios-build.log || {
             status=$?
             python3 -c "import urllib.parse; lines = open('/tmp/ios-build.log', errors='replace').read().splitlines()[-30:]; print('::error::' + urllib.parse.quote('\n'.join(lines), safe=''))"
             exit $status
@@ -46,9 +46,10 @@ jobs:
             exit $status
           }
           trap fail ERR
-          APP=$(find src-tauri/gen/apple -type d -name "Weterm.app" | head -n 1)
+          APP=src-tauri/gen/apple/build/arm64-sim/Weterm.app
           echo "App bundle: $APP"
-          test -n "$APP"
+          test -d "$APP"
+          codesign --verify --deep --strict "$APP"
           UDID=$(xcrun simctl list devices available | grep -m1 -E "iPhone [0-9]" | sed -E 's/.*\(([0-9A-F-]{36})\).*/\1/')
           echo "Simulator: $UDID"
           xcrun simctl boot "$UDID" || true
@@ -79,5 +80,6 @@ jobs:
             exit 4
           fi
           sleep 8
-          xcrun simctl spawn "$UDID" launchctl list | grep -q "com.weterm.ios" && echo "App is running"
+          xcrun simctl spawn "$UDID" launchctl list | grep -E '^[0-9]+[[:space:]].*com\.weterm\.ios'
+          echo "App is running"
           cat /tmp/ios-smoke.log >&3

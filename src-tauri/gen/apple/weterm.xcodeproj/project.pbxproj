@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		10A13AB1B8524E6497A1FC71 /* SystemConfiguration.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B6418B0D72274C82A2B2EED9 /* SystemConfiguration.framework */; };
+		B44FD945B46D46DFBB396804 /* libresolv.tbd in Frameworks */ = {isa = PBXBuildFile; fileRef = ED07838CC8A646868734D982 /* libresolv.tbd */; };
+		940E466E551D41C09628FDF5 /* AVFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 813EAAD8AD544B1E93A14D21 /* AVFoundation.framework */; };
 		0B89B4940E9B4654C0F6F92D /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = D5123C89B89F1235AE24E28C /* Metal.framework */; };
 		2F0F4947D7E0A7617730F184 /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 863AB8F5EC2E51D935C9960E /* QuartzCore.framework */; };
 		50FD2332A3B28BCD1D87FAEE /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 3E40AB2AAF1C9E9CD0456C81 /* Security.framework */; };
@@ -23,6 +26,9 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		B6418B0D72274C82A2B2EED9 /* SystemConfiguration.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SystemConfiguration.framework; path = System/Library/Frameworks/SystemConfiguration.framework; sourceTree = SDKROOT; };
+		ED07838CC8A646868734D982 /* libresolv.tbd */ = {isa = PBXFileReference; lastKnownFileType = "sourcecode.text-based-dylib-definition"; name = libresolv.tbd; path = usr/lib/libresolv.tbd; sourceTree = SDKROOT; };
+		813EAAD8AD544B1E93A14D21 /* AVFoundation.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = AVFoundation.framework; path = System/Library/Frameworks/AVFoundation.framework; sourceTree = SDKROOT; };
 		021A6477DDFF3DBFA02D47B2 /* weterm_iOS.entitlements */ = {isa = PBXFileReference; lastKnownFileType = text.plist.entitlements; path = weterm_iOS.entitlements; sourceTree = "<group>"; };
 		09A8A7835063C42ABC0138A5 /* main.rs */ = {isa = PBXFileReference; path = main.rs; sourceTree = "<group>"; };
 		25B062CF935A319E50B9FBB3 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
@@ -62,6 +68,9 @@
 				F8444F7D78034174E0A091B5 /* MetalKit.framework in Frameworks */,
 				2F0F4947D7E0A7617730F184 /* QuartzCore.framework in Frameworks */,
 				50FD2332A3B28BCD1D87FAEE /* Security.framework in Frameworks */,
+				940E466E551D41C09628FDF5 /* AVFoundation.framework in Frameworks */,
+				10A13AB1B8524E6497A1FC71 /* SystemConfiguration.framework in Frameworks */,
+				B44FD945B46D46DFBB396804 /* libresolv.tbd in Frameworks */,
 				B9961C8F90CCEC0213C785E1 /* libz.tbd in Frameworks */,
 				6CF70B87D39976A810147FF4 /* UIKit.framework in Frameworks */,
 				CDBE2E6B6FBDF77317ADF3EC /* WebKit.framework in Frameworks */,
@@ -114,6 +123,9 @@
 				52B157740D0D79B8FC2CBD6E /* MetalKit.framework */,
 				863AB8F5EC2E51D935C9960E /* QuartzCore.framework */,
 				3E40AB2AAF1C9E9CD0456C81 /* Security.framework */,
+				813EAAD8AD544B1E93A14D21 /* AVFoundation.framework */,
+				B6418B0D72274C82A2B2EED9 /* SystemConfiguration.framework */,
+				ED07838CC8A646868734D982 /* libresolv.tbd */,
 				2E0026F0A568C54DA1A6D43A /* UIKit.framework */,
 				B584634C41D26580133DBB3F /* WebKit.framework */,
 			);
@@ -294,7 +306,7 @@
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.weterm.ios;
-				PRODUCT_NAME = Weterm;
+				PRODUCT_NAME = "Weterm";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;
@@ -381,7 +393,7 @@
 				"LIBRARY_SEARCH_PATHS[arch=arm64]" = "$(inherited) $(PROJECT_DIR)/Externals/arm64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				"LIBRARY_SEARCH_PATHS[arch=x86_64]" = "$(inherited) $(PROJECT_DIR)/Externals/x86_64/$(CONFIGURATION) $(SDKROOT)/usr/lib/swift $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/$(PLATFORM_NAME) $(DEVELOPER_DIR)/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift-5.0/$(PLATFORM_NAME)";
 				PRODUCT_BUNDLE_IDENTIFIER = com.weterm.ios;
-				PRODUCT_NAME = Weterm;
+				PRODUCT_NAME = "Weterm";
 				SDKROOT = iphoneos;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = arm64;

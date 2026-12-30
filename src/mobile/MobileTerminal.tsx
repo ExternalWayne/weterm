@@ -1,11 +1,13 @@
 import { useRef } from "react";
-import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, ArrowUp, Keyboard } from "lucide-react";
 import SshTerminal from "../components/SshTerminal";
 import type { SshTerminalHandle } from "../components/SshTerminal";
 import type { SessionConfig } from "../types";
 
 interface Props {
   session: SessionConfig;
+  viaMac: boolean;
+  onConnectionChange?: (connected: boolean) => void;
   fontSize?: number;
   fontFamily?: string;
   terminalBgColor?: string;
@@ -22,10 +24,12 @@ const CONTROL_KEYS: Array<{ label: string; data: string }> = [
 ];
 
 export default function MobileTerminal({
-  session, fontSize, fontFamily, terminalBgColor, terminalFgColor,
+  session, viaMac, fontSize, fontFamily, terminalBgColor, terminalFgColor, onConnectionChange,
 }: Props) {
   const termRef = useRef<SshTerminalHandle>(null);
-  const send = (data: string) => termRef.current?.sendData(data);
+  const send = (data: string) => {
+    termRef.current?.sendData(data);
+  };
 
   return (
     <div className="m-terminal">
@@ -33,6 +37,8 @@ export default function MobileTerminal({
         <SshTerminal
           ref={termRef}
           session={session}
+          disconnectMessage={viaMac ? "通过 Mac 的 SSH 连接已断开。请在首页检查共享状态后重新连接。" : undefined}
+          onConnectionChange={onConnectionChange}
           fontSize={fontSize}
           fontFamily={fontFamily}
           terminalBgColor={terminalBgColor}
@@ -40,6 +46,20 @@ export default function MobileTerminal({
         />
       </div>
       <div className="m-keybar" role="toolbar" aria-label="Terminal keys">
+        <button
+          type="button"
+          className="m-key m-key-keyboard"
+          aria-label="Show keyboard"
+          onMouseDown={e => e.preventDefault()}
+          onTouchEnd={e => {
+            // Focus synchronously in the touch gesture so iOS opens the keyboard.
+            e.preventDefault();
+            termRef.current?.focus();
+          }}
+          onClick={() => termRef.current?.focus()}
+        >
+          <Keyboard size={17} />
+        </button>
         <div className="m-keybar-scroll">
           {CONTROL_KEYS.map(key => (
             <button

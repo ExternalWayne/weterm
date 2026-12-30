@@ -1,4 +1,4 @@
-//! iOS Keychain credential storage via the Security framework.
+//! Apple Keychain storage for iOS credentials and device pairing keys.
 //!
 //! Mirrors the macOS `/usr/bin/security` helpers in `lib.rs`: items are
 //! generic passwords keyed by service + account (`user@[host]:port`), and
@@ -47,11 +47,13 @@ extern "C" {
     static kSecAttrAccessible: CFTypeRef;
     static kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly: CFTypeRef;
     fn SecItemAdd(attributes: CFTypeRef, result: *mut CFTypeRef) -> i32;
+    fn SecItemUpdate(query: CFTypeRef, attributes: CFTypeRef) -> i32;
     fn SecItemCopyMatching(query: CFTypeRef, result: *mut CFTypeRef) -> i32;
     fn SecItemDelete(query: CFTypeRef) -> i32;
 }
 
 const ERR_SEC_ITEM_NOT_FOUND: i32 = -25300;
+const ERR_SEC_DUPLICATE_ITEM: i32 = -25299;
 
 /// A CoreFoundation object; owned references are released on drop, while
 /// borrowed Security-framework constants are left untouched.
@@ -121,6 +123,9 @@ fn find_query(service: &Cf, account: &Cf) -> Result<Cf, String> {
 }
 
 fn keychain_error(prefix: &str, status: i32) -> String {
+    if status == -34018 {
+        return "当前应用签名缺少钥匙串权限，请使用 Xcode 正常签名后重新安装。".into();
+    }
     format!("{prefix} (OSStatus {status})")
 }
 
@@ -136,18 +141,7 @@ pub fn save(service: &str, account: &str, password: &str) -> Result<(), String> 
     let accessible_key = Cf::borrowed(unsafe { kSecAttrAccessible });
     let accessible_value = Cf::borrowed(unsafe { kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly });
 
-    // Replace any existing credential for this endpoint atomically from the
-    // caller's perspective: delete first, then add the new value.
-    let query = Cf::dict(&[
-        (&class_key, &class_value),
-        (&service_key, &service_cf),
-        (&account_key, &account_cf),
-    ])?;
-    let deleted = unsafe { SecItemDelete(query.ptr) };
-    if deleted != 0 && deleted != ERR_SEC_ITEM_NOT_FOUND {
-        return Err(keychain_error("Keychain delete failed", deleted));
-    }
-
+    // Update an existing item in place so a failed save never deletes it.
     let attributes = Cf::dict(&[
         (&class_key, &class_value),
         (&service_key, &service_cf),
@@ -156,6 +150,16 @@ pub fn save(service: &str, account: &str, password: &str) -> Result<(), String> 
         (&accessible_key, &accessible_value),
     ])?;
     let added = unsafe { SecItemAdd(attributes.ptr, std::ptr::null_mut()) };
+    if added == ERR_SEC_DUPLICATE_ITEM {
+        let query = find_query(&service_cf, &account_cf)?;
+        let changes = Cf::dict(&[(&value_key, &data_cf), (&accessible_key, &accessible_value)])?;
+        let updated = unsafe { SecItemUpdate(query.ptr, changes.ptr) };
+        return if updated == 0 {
+            Ok(())
+        } else {
+            Err(keychain_error("Keychain update failed", updated))
+        };
+    }
     if added != 0 {
         return Err(keychain_error("Keychain save failed", added));
     }
@@ -184,7 +188,7 @@ pub fn get(service: &str, account: &str) -> Result<String, String> {
     let mut result: CFTypeRef = std::ptr::null();
     let status = unsafe { SecItemCopyMatching(query.ptr, &mut result) };
     if status == ERR_SEC_ITEM_NOT_FOUND {
-        return Err("Password not found in iOS Keychain".into());
+        return Err("Item not found in Keychain".into());
     }
     if status != 0 || result.is_null() {
         return Err(keychain_error("Keychain lookup failed", status));
