@@ -10,6 +10,8 @@ use tokio::time::timeout;
 const OFFLINE: &str = "电脑已断开。请确认 Mac 已联网且 WeTerm 已打开共享。";
 const DENIED: &str = "Mac 未授权此连接，请检查配对和已保存的 IP、端口。";
 const UNAVAILABLE: &str = "Mac 无法连接此 SSH 服务，请检查服务器后重试。";
+// A cold relay lookup and QUIC handshake can outlast a control request.
+const RELAY_DIAL_TIMEOUT: Duration = Duration::from_secs(25);
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -112,15 +114,20 @@ impl Client {
         let direct = self.pairing.direct_only || self.pairing.profile.mode == LinkMode::Direct;
         let address = self.pairing.profile.peer_addr(self.pairing.peer, direct)?;
         let unreachable = if direct { DIRECT_UNAVAILABLE } else { OFFLINE };
-        // iroh keeps IP paths primary and the relay as backup. Allow NAT
-        // traversal a short head start before sending the first request.
-        let connection = timeout(CONTROL_TIMEOUT, self.endpoint.connect(address, ALPN))
+        let dial_timeout = if direct {
+            CONTROL_TIMEOUT
+        } else {
+            RELAY_DIAL_TIMEOUT
+        };
+        let connection = timeout(dial_timeout, self.endpoint.connect(address, ALPN))
             .await
             .map_err(|_| unreachable)?
             .map_err(|_| unreachable)?;
         if connection.remote_id() != self.pairing.peer {
             return Err(DENIED.into());
         }
+        // iroh keeps IP paths primary and the relay as backup. Allow NAT
+        // traversal a short head start before sending the first request.
         let selected_ip = timeout(Duration::from_millis(1200), async {
             connection
                 .paths_stream()

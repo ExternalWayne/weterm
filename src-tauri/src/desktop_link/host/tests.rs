@@ -825,6 +825,9 @@ async fn verify_native_link(port: u16) {
         if mode == LinkMode::Direct {
             assert!(!auth.paths().iter().any(|p| p.is_relay()));
         } else {
+            // This diagnostic clone would keep the old UDP socket alive
+            // across the entire simulated outage, unlike a real restart.
+            drop(auth);
             verify_fallback(&host, &phone, ticket.desktop).await;
         }
         host.stop(true, false).await.unwrap();
@@ -836,6 +839,7 @@ async fn verify_native_link(port: u16) {
 // the Mac without UDP, then restore its UDP sockets. This exercises fallback
 // with stale IP candidates, the no-relay boundary, and home relay rediscovery.
 async fn verify_fallback(host: &Host, phone: &Phone, id: EndpointId) {
+    let addresses = host.store.load().unwrap().unwrap().profile.addresses;
     host.stop(false, false).await.unwrap();
     let blocked = Host {
         store: Arc::new(Store {
@@ -872,8 +876,14 @@ async fn verify_fallback(host: &Host, phone: &Phone, id: EndpointId) {
     let restored = serde_json::to_value(phone.restrict(false).await.unwrap()).unwrap();
     assert_eq!(restored["path"]["transport"], "relay", "{restored}");
     blocked.stop(false, false).await.unwrap();
+    drop(endpoint);
     host.resume(true).await.unwrap();
     let restored_endpoint = host.service.lock().await.as_ref().unwrap().endpoint.clone();
+    assert_eq!(
+        host.store.load().unwrap().unwrap().profile.addresses,
+        addresses,
+        "the Mac should reclaim its advertised UDP ports after a relay-only outage"
+    );
     assert!(
         !restored_endpoint.bound_sockets().is_empty(),
         "Mac did not restore UDP"
